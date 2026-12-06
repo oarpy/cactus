@@ -69,7 +69,7 @@ func TestTrainerSetupOnce(t *testing.T) {
 	all := strings.Join(got, "\n")
 	for _, want := range []string{
 		"uv venv --allow-existing --python 3.12 " + tr.env(),
-		"--torch-backend auto --only-binary piper-tts piper-tts[train]==" + PiperVersion,
+		"--torch-backend cpu --only-binary piper-tts piper-tts[train]==" + PiperVersion,
 		"download " + coreURL + " " + filepath.Join(tr.monoDir(), "core.pyx"),
 		"/cythonize -i core.pyx",
 	} {
@@ -90,9 +90,74 @@ func TestTrainerSetupOnce(t *testing.T) {
 	if _, err := os.Stat(old1); err == nil {
 		t.Fatal("el entorno viejo tenía que borrarse")
 	}
+	if strings.Contains(all, "--reinstall-package") {
+		t.Errorf("la primera vez no hay qué reinstalar:\n%s", all)
+	}
 	*calls = nil
 	if err := tr.Setup(context.Background()); err != nil || len(*calls) != 0 {
 		t.Fatalf("la segunda vez no hace nada: %v %v", err, *calls)
+	}
+
+	// Con una placa AMD que PyTorch no trae: uv recibe la arquitectura y,
+	// como el entorno ya tenía PyTorch para el procesador, lo reinstala.
+	tr.GPU = GPU{Kind: "amd", Name: "AMD gfx1031", Arch: "gfx1031", UVArch: "gfx1030", Override: "10.3.0", AMDCount: 1}
+	*calls = nil
+	if err := tr.Setup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var install []string
+	for _, c := range *calls {
+		if slices.Contains(c.argv, "install") {
+			install = c.argv
+		}
+	}
+	got1 := strings.Join(install, " ")
+	if !strings.HasPrefix(got1, "env UV_AMD_GPU_ARCHITECTURE=gfx1030 uv pip install ") ||
+		!strings.Contains(got1, "--torch-backend auto") || !strings.Contains(got1, "--reinstall-package torch") {
+		t.Fatalf("instalación para AMD: %s", got1)
+	}
+	if b, _ := os.ReadFile(tr.readyMark()); !strings.Contains(string(b), "torch=rocm-gfx1030") {
+		t.Fatalf("marca: %s", b)
+	}
+	*calls = nil
+	if err := tr.Setup(context.Background()); err != nil || len(*calls) != 0 {
+		t.Fatalf("con la misma placa no hace nada: %v %v", err, *calls)
+	}
+}
+
+func TestTrainGPU(t *testing.T) {
+	tr, calls := fakeTrainer(t)
+	if err := tr.CheckGPU(context.Background()); err != nil || len(*calls) != 0 {
+		t.Fatalf("sin placa no hay qué revisar: %v %v", err, *calls)
+	}
+	if err := tr.Train(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if argv := (*calls)[0].argv; argValue(argv, "--trainer.accelerator") != "cpu" || argv[0] != tr.python() {
+		t.Fatalf("en el procesador: %v", argv)
+	}
+
+	tr, calls = fakeTrainer(t)
+	tr.GPU = GPU{Kind: "amd", Name: "AMD gfx1031", Arch: "gfx1031", UVArch: "gfx1030", Override: "10.3.0", HIPIndex: 1, AMDCount: 2}
+	if err := tr.CheckGPU(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Train(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range *calls {
+		if strings.Join(c.argv[:4], " ") != "env HSA_OVERRIDE_GFX_VERSION=10.3.0 HIP_VISIBLE_DEVICES=1 "+tr.python() {
+			t.Fatalf("variables de ROCm: %v", c.argv)
+		}
+	}
+	if argValue((*calls)[1].argv, "--trainer.accelerator") != "gpu" {
+		t.Fatalf("con placa: %v", (*calls)[1].argv)
+	}
+
+	// Si PyTorch no ve la placa, falla antes de entrenar en el procesador.
+	tr.Exec = func(context.Context, string, string, ...string) error { return os.ErrNotExist }
+	if err := tr.CheckGPU(context.Background()); err == nil || !strings.Contains(err.Error(), "--cpu") {
+		t.Fatalf("sin PyTorch para la placa tiene que fallar: %v", err)
 	}
 }
 

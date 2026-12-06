@@ -96,7 +96,10 @@ type Trainer struct {
 	// LearningRate es el del generador; 0 = DefaultLearningRate al
 	// empezar, o el de la corrida al seguir.
 	LearningRate float64
-	Out          io.Writer
+	// GPU es la placa con la que se entrena (DetectGPU); sin Kind, el
+	// procesador.
+	GPU GPU
+	Out io.Writer
 	// Exec corre un programa en dir mostrando su salida. Download baja un
 	// archivo. Se reemplazan en los tests.
 	Exec     func(ctx context.Context, dir string, name string, args ...string) error
@@ -120,33 +123,53 @@ func (t *Trainer) baseCkpt() string {
 
 func (t *Trainer) step(msg string) { fmt.Fprintln(t.Out, "\x1b[1m› "+msg+"\x1b[0m") }
 
+// run corre un programa con variables de entorno de más (con env, para que
+// Exec no tenga que saber de variables).
+func (t *Trainer) run(ctx context.Context, dir string, env []string, name string, args ...string) error {
+	if len(env) == 0 {
+		return t.Exec(ctx, dir, name, args...)
+	}
+	return t.Exec(ctx, dir, "env", append(append(env, name), args...)...)
+}
+
 // readyMark dice que el entorno quedó armado para esa versión.
 func (t *Trainer) readyMark() string { return filepath.Join(t.env(), ".cactus-ready") }
 
 // Setup arma el entorno de Python con piper-tts[train] desde el wheel
-// oficial y compila monotonic_align. Si ya estaba listo para
-// PiperVersion, no hace nada.
+// oficial, con PyTorch para la placa de video (GPU), y compila
+// monotonic_align. Si ya estaba listo para PiperVersion y esa placa, no
+// hace nada; si cambió la placa (o el entorno es de antes de que cactus la
+// anotara), reinstala PyTorch.
 func (t *Trainer) Setup(ctx context.Context) error {
-	ready := "piper-tts " + PiperVersion
-	if b, err := os.ReadFile(t.readyMark()); err == nil && strings.TrimSpace(string(b)) == ready {
+	ready := "piper-tts " + PiperVersion + " torch=" + t.GPU.Backend()
+	prev, err := os.ReadFile(t.readyMark())
+	if err == nil && strings.TrimSpace(string(prev)) == ready {
 		return nil
 	}
 	dir := TrainDir(t.Home)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	t.step(i18n.Tf("Armando el entorno de Python %s con PyTorch (varios GB; tarda la primera vez)", trainPython))
-	steps := [][]string{
-		{"uv", "venv", "--allow-existing", "--python", trainPython, t.env()},
-		// --torch-backend auto: CUDA con NVIDIA, ROCm con AMD, si no CPU.
-		// --only-binary: piper-tts siempre del wheel, nunca compilado.
-		{"uv", "pip", "install", "--python", t.python(), "--torch-backend", "auto", "--only-binary", "piper-tts",
-			"piper-tts[train]==" + PiperVersion, "setuptools"},
+	device := i18n.T("el procesador")
+	if t.GPU.OK() {
+		device = t.GPU.Name
 	}
-	for _, s := range steps {
-		if err := t.Exec(ctx, dir, s[0], s[1:]...); err != nil {
-			return fmt.Errorf("%s: %w", strings.Join(s, " "), err)
-		}
+	t.step(i18n.Tf("Armando el entorno de Python %s con PyTorch para %s (varios GB; tarda la primera vez)", trainPython, device))
+	if err := t.Exec(ctx, dir, "uv", "venv", "--allow-existing", "--python", trainPython, t.env()); err != nil {
+		return fmt.Errorf("uv venv: %w", err)
+	}
+	// --torch-backend: CUDA con NVIDIA y ROCm con AMD (uv elige la versión
+	// según el driver o la arquitectura), si no CPU.
+	// --only-binary: piper-tts siempre del wheel, nunca compilado.
+	install := []string{"pip", "install", "--python", t.python(), "--torch-backend", t.GPU.TorchBackend(), "--only-binary", "piper-tts"}
+	if len(prev) > 0 {
+		// El entorno ya tenía un PyTorch para otra placa (o para el
+		// procesador): uv no lo cambia si la versión ya cumple.
+		install = append(install, "--reinstall-package", "torch")
+	}
+	install = append(install, "piper-tts[train]=="+PiperVersion, "setuptools")
+	if err := t.run(ctx, dir, t.GPU.InstallEnv(), "uv", install...); err != nil {
+		return fmt.Errorf("uv %s: %w", strings.Join(install, " "), err)
 	}
 
 	t.step(i18n.T("Compilando monotonic_align"))
@@ -188,6 +211,25 @@ func checkSHA256(path, want string) error {
 	if got := fmt.Sprintf("%x", sha256.Sum256(b)); got != want {
 		os.Remove(path)
 		return i18n.Errorf("%s no coincide con la suma esperada (%s)", path, got)
+	}
+	return nil
+}
+
+// gpuCheck sale con 3 si PyTorch no ve la placa (ROCm se ve como cuda).
+const gpuCheck = `import sys, torch
+if not torch.cuda.is_available():
+    sys.exit(3)
+print("PyTorch", torch.__version__, "·", torch.cuda.get_device_name(0))
+`
+
+// CheckGPU revisa que PyTorch pueda usar la placa: si no, el entrenamiento
+// correría en el procesador sin avisar.
+func (t *Trainer) CheckGPU(ctx context.Context) error {
+	if !t.GPU.OK() {
+		return nil
+	}
+	if err := t.run(ctx, TrainDir(t.Home), t.GPU.RunEnv(), t.python(), "-c", gpuCheck); err != nil {
+		return i18n.Errorf("PyTorch no puede usar la placa de video (%s): revisá el driver, o entrená en el procesador con --cpu (mucho más lento)", t.GPU.Name)
 	}
 	return nil
 }
@@ -243,6 +285,13 @@ func (t *Trainer) learningRate() float64 {
 	return DefaultLearningRate
 }
 
+func accelerator(g GPU) string {
+	if g.OK() {
+		return "gpu"
+	}
+	return "cpu"
+}
+
 func formatRate(f float64) string { return strconv.FormatFloat(f, 'g', -1, 64) }
 
 // Restart borra la corrida (checkpoints y caché) para empezar de cero. Las
@@ -272,6 +321,10 @@ func (t *Trainer) trainArgs(resume string) []string {
 		// con torch.hub: no se usa. Los checkpoints se eligen por val_mel.
 		"--model.mos_metric", "none",
 		"--trainer.max_epochs", strconv.Itoa(t.Epochs),
+		// Explícito: con gpu, si PyTorch no ve la placa falla en vez de
+		// entrenar en el procesador.
+		"--trainer.accelerator", accelerator(t.GPU),
+		"--trainer.devices", "1",
 		// Validar (y guardar) cada 10 vueltas: con pocos datos, guardar en
 		// cada una llena el disco y no aporta.
 		"--trainer.check_val_every_n_epoch", "10",
@@ -315,7 +368,7 @@ func (t *Trainer) Train(ctx context.Context) error {
 		}
 		t.step(i18n.Tf("Entrenando %q: %d vueltas sobre tus grabaciones", t.Name, t.Epochs))
 	}
-	return t.Exec(ctx, t.RunDir(), t.python(), t.trainArgs(resume)...)
+	return t.run(ctx, t.RunDir(), t.GPU.RunEnv(), t.python(), t.trainArgs(resume)...)
 }
 
 // Checkpoint es uno de los guardados de la corrida. Piper guarda los cinco
@@ -405,7 +458,7 @@ func (t *Trainer) Export(ctx context.Context, ckpt string) (string, error) {
 		return "", err
 	}
 	tmp := onnx + ".part"
-	if err := t.Exec(ctx, t.RunDir(), t.python(), "-c", exportScript, "--checkpoint", ckpt, "--output-file", tmp); err != nil {
+	if err := t.run(ctx, t.RunDir(), t.GPU.RunEnv(), t.python(), "-c", exportScript, "--checkpoint", ckpt, "--output-file", tmp); err != nil {
 		os.Remove(tmp)
 		return "", fmt.Errorf("export_onnx: %w", err)
 	}

@@ -34,7 +34,7 @@ func voiceUsage() string {
       (wav, mp3, ogg, m4a…): lo corta en frases y las transcribe con whisper
   cactus tuna voice train <nombre>      Entrena la voz con esas grabaciones y la usa
       --base ald|davefx  --epochs 1000  --batch-size 16  --dataset <carpeta>
-      --learning-rate 5e-05  --restart (empieza de cero)  --yes (sin preguntar)
+      --learning-rate 5e-05  --restart (empieza de cero)  --cpu (sin placa de video)  --yes (sin preguntar)
   cactus tuna voice export <nombre>     Exporta el mejor checkpoint (o el que elijas) y lo usa
       --list  --epoch N  --last
   cactus tuna voice install-piper       Cambia Piper 1.2 (piper-tts-bin) por el 1.8 que lee las voces nuevas
@@ -380,9 +380,10 @@ func voiceTrain(ctx context.Context, home string, args []string) error {
 	dataset := fs.String("dataset", "", i18n.T("carpeta con wavs/ y metadata.csv (por defecto, la de cactus tuna voice record)"))
 	lr := fs.Float64("learning-rate", 0, i18n.Tf("ritmo de aprendizaje (por defecto %g; más alto aprende más rápido pero puede distorsionar la voz)", voice.DefaultLearningRate))
 	restart := fs.Bool("restart", false, i18n.T("empieza el entrenamiento de cero (las grabaciones quedan)"))
+	cpu := fs.Bool("cpu", false, i18n.T("entrena en el procesador aunque haya placa de video"))
 	yes := fs.Bool("yes", false, i18n.T("entrena aunque la revisión de las grabaciones encuentre problemas"))
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return i18n.New("uso: cactus tuna voice train <nombre> [--base ald|davefx] [--epochs N] [--batch-size N] [--dataset carpeta] [--learning-rate X] [--restart] [--yes]")
+		return i18n.New("uso: cactus tuna voice train <nombre> [--base ald|davefx] [--epochs N] [--batch-size N] [--dataset carpeta] [--learning-rate X] [--restart] [--cpu] [--yes]")
 	}
 	name := args[0]
 	if err := fs.Parse(args[1:]); err != nil {
@@ -451,14 +452,29 @@ func voiceTrain(ctx context.Context, home string, args []string) error {
 		}
 	}
 	fmt.Fprintln(out, i18n.Tf("%d frases (%s) · base %s · %d vueltas · lotes de %d", n, dur.Round(1e9), i18n.T(b.Label), t.Epochs, t.BatchSize))
-	if !hasGPU() {
-		fmt.Fprintln(out, i18n.T("Aviso: no encontré una placa NVIDIA ni AMD con ROCm. En el procesador puede tardar días; podés cortar con Ctrl+C y seguir después."))
+	gpu, unsupported := voice.DetectGPU("/")
+	switch {
+	case *cpu:
+		fmt.Fprintln(out, i18n.T("Entreno en el procesador (--cpu): puede tardar días; podés cortar con Ctrl+C y seguir después."))
+	case gpu.OK():
+		t.GPU = gpu
+		fmt.Fprintln(out, i18n.Tf("Entreno con la placa de video: %s", gpu.Name))
+		if gpu.Override != "" {
+			fmt.Fprintln(out, i18n.Tf("PyTorch no trae %s: uso el código de %s (HSA_OVERRIDE_GFX_VERSION=%s), como se hace con estas placas.", gpu.Arch, gpu.UVArch, gpu.Override))
+		}
+	case unsupported != "":
+		fmt.Fprintln(out, i18n.Tf("Aviso: PyTorch no tiene versión para tu placa (%s), así que entreno en el procesador. Puede tardar días; podés cortar con Ctrl+C y seguir después.", unsupported))
+	default:
+		fmt.Fprintln(out, i18n.T("Aviso: no encontré una placa NVIDIA (con el driver nvidia) ni AMD con ROCm. En el procesador puede tardar días; podés cortar con Ctrl+C y seguir después."))
 	}
 
 	if err := installMissing(ctx, out, voice.TrainTools); err != nil {
 		return err
 	}
 	if err := t.Setup(ctx); err != nil {
+		return err
+	}
+	if err := t.CheckGPU(ctx); err != nil {
 		return err
 	}
 	if err := t.FetchBase(ctx); err != nil {
@@ -609,14 +625,4 @@ func installPiper(ctx context.Context) error {
 	}
 	fmt.Println(i18n.T("Piper 1.8 instalado."))
 	return nil
-}
-
-// hasGPU dice si PyTorch va a poder usar una placa: NVIDIA con su driver o
-// AMD con ROCm (/dev/kfd).
-func hasGPU() bool {
-	if _, err := os.Stat("/proc/driver/nvidia/version"); err == nil {
-		return true
-	}
-	_, err := os.Stat("/dev/kfd")
-	return err == nil
 }
