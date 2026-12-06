@@ -34,7 +34,9 @@ func voiceUsage() string {
       (wav, mp3, ogg, m4a…): lo corta en frases y las transcribe con whisper
   cactus tuna voice train <nombre>      Entrena la voz con esas grabaciones y la usa
       --base ald|davefx  --epochs 1000  --batch-size 16  --dataset <carpeta>
-  cactus tuna voice export <nombre>     Exporta lo entrenado hasta ahora (si cortaste antes)
+      --learning-rate 5e-05  --restart (empieza de cero)  --yes (sin preguntar)
+  cactus tuna voice export <nombre>     Exporta el mejor checkpoint (o el que elijas) y lo usa
+      --list  --epoch N  --last
   cactus tuna voice install-piper       Cambia Piper 1.2 (piper-tts-bin) por el 1.8 que lee las voces nuevas
 
 Para escucharla: cactus tuna say "hola"`)
@@ -64,10 +66,7 @@ func runTunaVoice(ctx context.Context, home string, args []string) error {
 	case "train":
 		return voiceTrain(ctx, home, args[1:])
 	case "export":
-		if len(args) != 2 {
-			return i18n.New("uso: cactus tuna voice export <nombre>")
-		}
-		return voiceExport(ctx, home, args[1])
+		return voiceExport(ctx, home, args[1:])
 	case "install-piper":
 		return installPiper(ctx)
 	case "help", "-h", "--help":
@@ -302,16 +301,8 @@ func voiceImport(ctx context.Context, home string, args []string) error {
 	if _, err := os.Stat(audio); err != nil {
 		return i18n.Errorf("no encuentro el audio: %w", err)
 	}
-	if !*yes {
-		fmt.Print(i18n.T("La voz entrenada va a poder decir cualquier cosa con la voz de esa persona.\n¿La persona que habla en el audio está de acuerdo? [s/N] "))
-		var a string
-		fmt.Scanln(&a)
-		// Sí en los idiomas de cactus (la pregunta puede decir [y/N]).
-		switch strings.ToLower(strings.TrimSpace(a)) {
-		case "s", "si", "sí", "sim", "y", "yes", "はい":
-		default:
-			return i18n.New("solo se importan grabaciones propias o de alguien que esté de acuerdo")
-		}
+	if !*yes && !askYes(i18n.T("La voz entrenada va a poder decir cualquier cosa con la voz de esa persona.\n¿La persona que habla en el audio está de acuerdo? [s/N] ")) {
+		return i18n.New("solo se importan grabaciones propias o de alguien que esté de acuerdo")
 	}
 	if err := installMissing(ctx, os.Stdout, [][2]string{{"ffmpeg", "ffmpeg"}, {"whisper-cli", "whisper-cpp"}}); err != nil {
 		return err
@@ -368,14 +359,30 @@ func trainLog(home string) (io.Writer, func(), error) {
 	return io.MultiWriter(os.Stdout, f), func() { f.Close() }, nil
 }
 
+// askYes hace una pregunta y dice si la respuesta fue que sí.
+func askYes(q string) bool {
+	fmt.Print(q)
+	var a string
+	fmt.Scanln(&a)
+	// Sí en los idiomas de cactus (la pregunta puede decir [y/N]).
+	switch strings.ToLower(strings.TrimSpace(a)) {
+	case "s", "si", "sí", "sim", "y", "yes", "はい":
+		return true
+	}
+	return false
+}
+
 func voiceTrain(ctx context.Context, home string, args []string) error {
 	fs := flag.NewFlagSet("train", flag.ContinueOnError)
 	base := fs.String("base", voice.Bases[0].ID, i18n.T("voz de partida (ald o davefx)"))
 	epochs := fs.Int("epochs", 1000, i18n.T("vueltas sobre las grabaciones"))
 	batch := fs.Int("batch-size", 16, i18n.T("frases por paso (bajalo si falta memoria de video)"))
 	dataset := fs.String("dataset", "", i18n.T("carpeta con wavs/ y metadata.csv (por defecto, la de cactus tuna voice record)"))
+	lr := fs.Float64("learning-rate", 0, i18n.Tf("ritmo de aprendizaje (por defecto %g; más alto aprende más rápido pero puede distorsionar la voz)", voice.DefaultLearningRate))
+	restart := fs.Bool("restart", false, i18n.T("empieza el entrenamiento de cero (las grabaciones quedan)"))
+	yes := fs.Bool("yes", false, i18n.T("entrena aunque la revisión de las grabaciones encuentre problemas"))
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return i18n.New("uso: cactus tuna voice train <nombre> [--base ald|davefx] [--epochs N] [--batch-size N] [--dataset carpeta]")
+		return i18n.New("uso: cactus tuna voice train <nombre> [--base ald|davefx] [--epochs N] [--batch-size N] [--dataset carpeta] [--learning-rate X] [--restart] [--yes]")
 	}
 	name := args[0]
 	if err := fs.Parse(args[1:]); err != nil {
@@ -401,6 +408,10 @@ func voiceTrain(ctx context.Context, home string, args []string) error {
 	if *epochs < 10 || *batch < 1 {
 		return i18n.New("--epochs tiene que ser 10 o más y --batch-size 1 o más")
 	}
+	if *lr < 0 || *lr > 1e-3 {
+		return i18n.New("--learning-rate tiene que ser mayor que 0 y no más de 0.001")
+	}
+	t.LearningRate = *lr
 	// Se valida y guarda cada 10 vueltas: así la última siempre queda guardada.
 	t.Epochs, t.BatchSize = (*epochs+9)/10*10, *batch
 	if *dataset != "" {
@@ -416,6 +427,28 @@ func voiceTrain(ctx context.Context, home string, args []string) error {
 	}
 	if n < voice.MinClips {
 		return i18n.Errorf("hay %d frases en %s y hacen falta al menos %d: grabá más con cactus tuna voice record %s", n, t.Dataset.Dir, voice.MinClips, name)
+	}
+	if *restart && t.LastCheckpoint() != "" {
+		fmt.Fprintln(out, i18n.Tf("Empiezo de cero: borro el entrenamiento anterior de %s.", name))
+		if err := t.Restart(); err != nil {
+			return err
+		}
+	}
+	// Las grabaciones se revisan al empezar; al seguir ya se decidió.
+	if t.LastCheckpoint() == "" {
+		audit, err := t.Dataset.Audit()
+		if err != nil {
+			return err
+		}
+		if warns := audit.Warnings(); len(warns) > 0 {
+			fmt.Fprintln(out, i18n.T("Revisé las grabaciones:"))
+			for _, w := range warns {
+				fmt.Fprintln(out, "  ⚠ "+w)
+			}
+			if !*yes && !askYes(i18n.T("Entrenar lleva horas y con estos problemas la voz puede salir distorsionada. ¿Entrenar igual? [s/N] ")) {
+				return i18n.New("entrenamiento cancelado: arreglá las grabaciones y volvé a correrlo")
+			}
+		}
 	}
 	fmt.Fprintln(out, i18n.Tf("%d frases (%s) · base %s · %d vueltas · lotes de %d", n, dur.Round(1e9), i18n.T(b.Label), t.Epochs, t.BatchSize))
 	if !hasGPU() {
@@ -440,17 +473,90 @@ func voiceTrain(ctx context.Context, home string, args []string) error {
 	return finishVoice(ctx, home, t)
 }
 
-func voiceExport(ctx context.Context, home, name string) error {
+func voiceExport(ctx context.Context, home string, args []string) error {
+	fs := flag.NewFlagSet("export", flag.ContinueOnError)
+	list := fs.Bool("list", false, i18n.T("muestra los checkpoints guardados"))
+	epoch := fs.Int("epoch", -1, i18n.T("exporta el checkpoint de esa vuelta"))
+	last := fs.Bool("last", false, i18n.T("exporta el último checkpoint"))
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return i18n.New("uso: cactus tuna voice export <nombre> [--list | --epoch N | --last]")
+	}
+	name := args[0]
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
 	if err := voice.CheckName(name); err != nil {
 		return err
 	}
 	t := newTrainer(home, name, os.Stdout)
-	return finishVoice(ctx, home, t)
+	if *list {
+		return listCheckpoints(t)
+	}
+	var ckpt voice.Checkpoint
+	var ok bool
+	switch {
+	case *last && *epoch >= 0:
+		return i18n.New("elegí --epoch o --last, no los dos")
+	case *last:
+		ckpt.Path, ckpt.Epoch, ckpt.ValMel = t.LastCheckpoint(), -1, -1
+		ok = ckpt.Path != ""
+	case *epoch >= 0:
+		if ckpt, ok = t.CheckpointAt(*epoch); !ok {
+			listCheckpoints(t)
+			return i18n.Errorf("no hay un checkpoint de la vuelta %d", *epoch)
+		}
+	default:
+		ckpt, ok = t.BestCheckpoint()
+	}
+	if !ok {
+		return i18n.New("la corrida no dejó ningún checkpoint")
+	}
+	return exportVoice(ctx, t, ckpt)
 }
 
-// finishVoice exporta la voz entrenada y la deja elegida.
+// listCheckpoints muestra los checkpoints de la corrida.
+func listCheckpoints(t *voice.Trainer) error {
+	cks := t.Checkpoints()
+	if len(cks) == 0 {
+		return i18n.New("la corrida no dejó ningún checkpoint")
+	}
+	best, _ := t.BestCheckpoint()
+	for _, c := range cks {
+		mark := "  "
+		if c.Path == best.Path {
+			mark = "* "
+		}
+		if c.Last() {
+			fmt.Println(mark + i18n.T("último (--last)"))
+		} else {
+			fmt.Println(mark + i18n.Tf("vuelta %d · val_mel %.4f (--epoch %d)", c.Epoch, c.ValMel, c.Epoch))
+		}
+	}
+	fmt.Println(i18n.T("* el que se exporta por defecto: menor val_mel (lo que menos se aleja de tus grabaciones). Si suena raro, probá otro."))
+	return nil
+}
+
+// finishVoice exporta el mejor checkpoint al terminar de entrenar.
 func finishVoice(ctx context.Context, home string, t *voice.Trainer) error {
-	onnx, err := t.Export(ctx)
+	ckpt, ok := t.BestCheckpoint()
+	if !ok {
+		return i18n.New("la corrida no dejó ningún checkpoint")
+	}
+	if err := exportVoice(ctx, t, ckpt); err != nil {
+		return err
+	}
+	fmt.Fprintln(t.Out, i18n.Tf("Si suena raro, probá otro checkpoint: cactus tuna voice export %s --list", t.Name))
+	return nil
+}
+
+// exportVoice exporta un checkpoint y deja la voz elegida.
+func exportVoice(ctx context.Context, t *voice.Trainer, ckpt voice.Checkpoint) error {
+	if ckpt.Last() {
+		fmt.Fprintln(t.Out, i18n.T("Exporto el último checkpoint."))
+	} else {
+		fmt.Fprintln(t.Out, i18n.Tf("Exporto el checkpoint de la vuelta %d (val_mel %.4f).", ckpt.Epoch, ckpt.ValMel))
+	}
+	onnx, err := t.Export(ctx, ckpt.Path)
 	if err != nil {
 		return err
 	}

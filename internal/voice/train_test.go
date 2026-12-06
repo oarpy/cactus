@@ -135,6 +135,8 @@ func TestTrainArgs(t *testing.T) {
 		"--model.warmstart_ckpt":     tr.baseCkpt(),
 		"--model.mos_metric":         "none",
 		"--model.use_mrd":            "true",
+		"--model.learning_rate":      "5e-05",
+		"--model.learning_rate_d":    "2.5e-05",
 		"--trainer.default_root_dir": tr.RunDir(),
 	}
 	for flag, want := range checks {
@@ -146,21 +148,121 @@ func TestTrainArgs(t *testing.T) {
 		t.Fatal("la primera vez parte de la base, no sigue")
 	}
 
+	if lr, ok := tr.RunLearningRate(); !ok || lr != DefaultLearningRate {
+		t.Fatalf("la corrida tiene que anotar su ritmo: %v %v", lr, ok)
+	}
+
 	// Si se cortó, sigue desde el último checkpoint y sin warmstart.
 	last := filepath.Join(tr.RunDir(), "lightning_logs", "version_0", "checkpoints", "last.ckpt")
 	os.MkdirAll(filepath.Dir(last), 0o755)
 	os.WriteFile(last, []byte("x"), 0o644)
 	*calls = nil
-	tr.Train(context.Background())
+	if err := tr.Train(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	argv = (*calls)[0].argv
 	if argValue(argv, "--ckpt_path") != last || slices.Contains(argv, "--model.warmstart_ckpt") {
 		t.Fatalf("no sigue desde %s: %v", last, argv)
+	}
+
+	// Seguir con otro ritmo no se puede (lo pisa el estado del optimizador).
+	tr.LearningRate = 1e-4
+	*calls = nil
+	if err := tr.Train(context.Background()); err == nil || len(*calls) != 0 {
+		t.Fatalf("otro --learning-rate al seguir tiene que fallar: %v", err)
+	}
+}
+
+func TestTrainCustomLearningRate(t *testing.T) {
+	tr, calls := fakeTrainer(t)
+	tr.LearningRate = 2e-5
+	if err := tr.Train(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	argv := (*calls)[0].argv
+	if argValue(argv, "--model.learning_rate") != "2e-05" || argValue(argv, "--model.learning_rate_d") != "1e-05" {
+		t.Fatalf("ritmo: %v", argv)
+	}
+}
+
+// Una corrida de antes (sin cactus-run.json, entrenada a 2e-4) no se
+// sigue: hay que empezarla de nuevo.
+func TestTrainOldRunNeedsRestart(t *testing.T) {
+	tr, calls := fakeTrainer(t)
+	last := filepath.Join(tr.RunDir(), "lightning_logs", "version_0", "checkpoints", "last.ckpt")
+	os.MkdirAll(filepath.Dir(last), 0o755)
+	os.WriteFile(last, []byte("x"), 0o644)
+	err := tr.Train(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "--restart") || len(*calls) != 0 {
+		t.Fatalf("una corrida vieja tiene que pedir --restart: %v %v", err, *calls)
+	}
+	if err := tr.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Train(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if argValue((*calls)[0].argv, "--model.warmstart_ckpt") == "" {
+		t.Fatal("después de --restart parte de la base")
+	}
+}
+
+// Al empezar se borra la caché de Piper: se nombra por número de línea y
+// texto, y una frase que se volvió a grabar seguiría con el audio viejo.
+func TestTrainFreshClearsCache(t *testing.T) {
+	tr, _ := fakeTrainer(t)
+	stale := filepath.Join(tr.RunDir(), "cache", "abc.audio.pt")
+	os.MkdirAll(filepath.Dir(stale), 0o755)
+	os.WriteFile(stale, []byte("x"), 0o644)
+	if err := tr.Train(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); err == nil {
+		t.Fatal("la caché vieja tenía que borrarse")
+	}
+}
+
+func TestCheckpoints(t *testing.T) {
+	tr, _ := fakeTrainer(t)
+	if _, ok := tr.BestCheckpoint(); ok {
+		t.Fatal("sin corrida no hay checkpoints")
+	}
+	dir := filepath.Join(tr.RunDir(), "lightning_logs", "version_0", "checkpoints")
+	dir1 := filepath.Join(tr.RunDir(), "lightning_logs", "version_1", "checkpoints")
+	os.MkdirAll(dir, 0o755)
+	os.MkdirAll(dir1, 0o755)
+	// Solo last.ckpt: es el mejor que hay.
+	os.WriteFile(filepath.Join(dir, "last.ckpt"), []byte("x"), 0o644)
+	if b, ok := tr.BestCheckpoint(); !ok || !b.Last() {
+		t.Fatalf("solo last: %+v %v", b, ok)
+	}
+	for _, f := range []string{"epoch=99-val_mel=0.5200.ckpt", "epoch=199-val_mel=0.4100.ckpt", "epoch=9-val_mel=0.9000.ckpt", "otro.ckpt"} {
+		os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o644)
+	}
+	os.WriteFile(filepath.Join(dir1, "epoch=299-val_mel=0.4300-v1.ckpt"), []byte("x"), 0o644)
+	cks := tr.Checkpoints()
+	var epochs []int
+	for _, c := range cks {
+		epochs = append(epochs, c.Epoch)
+	}
+	if !slices.Equal(epochs, []int{9, 99, 199, 299, -1}) {
+		t.Fatalf("checkpoints: %v", epochs)
+	}
+	b, ok := tr.BestCheckpoint()
+	if !ok || b.Epoch != 199 || b.ValMel != 0.41 || b.Path != filepath.Join(dir, "epoch=199-val_mel=0.4100.ckpt") {
+		t.Fatalf("mejor: %+v", b)
+	}
+	if c, ok := tr.CheckpointAt(299); !ok || c.ValMel != 0.43 {
+		t.Fatalf("vuelta 299: %+v %v", c, ok)
+	}
+	if _, ok := tr.CheckpointAt(50); ok {
+		t.Fatal("no hay vuelta 50")
 	}
 }
 
 func TestTrainerExport(t *testing.T) {
 	tr, calls := fakeTrainer(t)
-	if _, err := tr.Export(context.Background()); err == nil {
+	if _, err := tr.Export(context.Background(), ""); err == nil {
 		t.Fatal("sin checkpoint no hay qué exportar")
 	}
 	last := filepath.Join(tr.RunDir(), "lightning_logs", "version_3", "checkpoints", "last.ckpt")
@@ -171,12 +273,27 @@ func TestTrainerExport(t *testing.T) {
 		*calls = append(*calls, call{dir, append([]string{name}, args...)})
 		return os.WriteFile(argValue(args, "--output-file"), []byte("onnx"), 0o644)
 	}
-	onnx, err := tr.Export(context.Background())
+	onnx, err := tr.Export(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if onnx != VoicePath(tr.Home, "mi-voz") || argValue((*calls)[0].argv, "--checkpoint") != last {
 		t.Fatalf("export: %s %v", onnx, *calls)
+	}
+	// Sin decir cuál, exporta el de menor val_mel, no el último.
+	best := filepath.Join(filepath.Dir(last), "epoch=49-val_mel=0.3000.ckpt")
+	os.WriteFile(best, []byte("x"), 0o644)
+	*calls = nil
+	if _, err := tr.Export(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := argValue((*calls)[0].argv, "--checkpoint"); got != best {
+		t.Fatalf("exporta %s, quiero el mejor %s", got, best)
+	}
+	*calls = nil
+	tr.Export(context.Background(), last)
+	if got := argValue((*calls)[0].argv, "--checkpoint"); got != last {
+		t.Fatalf("exporta %s, pedí %s", got, last)
 	}
 	// Con el exportador de TorchScript (el nuevo pide onnxscript).
 	if script := argValue((*calls)[0].argv, "-c"); !strings.Contains(script, "dynamo=False") || !strings.Contains(script, `"piper.train.export_onnx"`) {
