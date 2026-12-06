@@ -163,7 +163,12 @@ PanelWindow {
         readonly property real centerX: {
             if (win.attached)
                 return NotchState.centers[win.modelData?.name ?? ""] ?? parent.width / 2;
-            return win.open && NotchState.anchorX >= 0 ? NotchState.anchorX : parent.width / 2;
+            // El panel sale del módulo que lo abrió, también mientras se va
+            // (en la salida win.open ya es false): si no, el fantasma salta al
+            // medio. Las actividades van centradas.
+            if (NotchState.anchorX >= 0 && (win.open || (win.activity === "" && win.shownActivity === "")))
+                return NotchState.anchorX;
+            return parent.width / 2;
         }
 
         focus: win.open
