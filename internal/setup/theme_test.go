@@ -63,6 +63,9 @@ func TestThemeStepFlow(t *testing.T) {
 	if !strings.Contains(read(t, filepath.Join(e.ConfigDir, "kitty", "cactus.conf")), "confirm_os_window_close 0") {
 		t.Fatal("kitty tiene que cerrar sin preguntar")
 	}
+	if !strings.Contains(read(t, filepath.Join(e.ConfigDir, "kitty", "cactus.conf")), "cursor_trail 250\ncursor_trail_decay 0.05 0.25\ncursor_trail_start_threshold 1") {
+		t.Fatal("kitty tiene que animar la estela del cursor")
+	}
 	if !strings.Contains(read(t, filepath.Join(e.ConfigDir, "kitty", "cactus.conf")), "#1F1D36") {
 		t.Fatal("colores de kitty")
 	}

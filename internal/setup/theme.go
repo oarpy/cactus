@@ -243,6 +243,8 @@ func terminalColors(e Env, term string, p theme.Palette) ([]string, error) {
 		var b strings.Builder
 		// Cerrar la ventana sin preguntar (kitty avisa si hay algo corriendo).
 		b.WriteString("confirm_os_window_close 0\n")
+		// Estela animada del cursor (como smear-cursor de Neovim).
+		b.WriteString("cursor_trail 250\ncursor_trail_decay 0.05 0.25\ncursor_trail_start_threshold 1\n")
 		fmt.Fprintf(&b, "font_family %s\nfont_size %d\nmodify_font cell_height %d%%\n", TerminalFont, TerminalFontSize, 100+extraPct)
 		fmt.Fprintf(&b, "background %s\nforeground %s\ncursor %s\nselection_background %s\n", p.Background, p.Foreground, p.Cursor, p.Selection)
 		for i, c := range p.ANSI {
