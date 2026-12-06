@@ -2,7 +2,8 @@ import QtQuick
 import Quickshell
 import qs.theme
 
-// Avisos emergentes: arriba a la derecha, debajo de la barra.
+// Avisos emergentes: arriba a la derecha, debajo de la barra. Se van solos
+// a los 5 s (una barrita muestra cuánto falta) o deslizándolos a la derecha.
 PanelWindow {
     id: win
 
@@ -22,7 +23,9 @@ PanelWindow {
 
     Column {
         id: column
-        spacing: 12
+        // El espacio entre avisos lo pone cada tarjeta (gap), para que se
+        // cierre de a poco cuando una se va.
+        spacing: 0
 
         Repeater {
             model: Notifs.popups
@@ -31,6 +34,7 @@ PanelWindow {
                 required property var modelData
                 notification: modelData
                 popup: true
+                gap: 12
             }
         }
     }

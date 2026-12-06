@@ -27,6 +27,17 @@ Singleton {
     // solo memoria).
     readonly property var entered: ({})
 
+    // Cuánto le queda a cada aviso (de 1 a 0) antes de irse solo. La lista
+    // se rearma cada vez que llega o se va otro aviso y las tarjetas se
+    // vuelven a crear: así siguen donde estaban y no empiezan de cero (no
+    // avisa cambios: es solo memoria).
+    readonly property var lifeLeft: ({})
+
+    function lifeOf(id) {
+        const l = root.lifeLeft[id];
+        return l === undefined ? 1 : l;
+    }
+
     // true la primera vez que se muestra el aviso con ese id.
     function firstShow(id) {
         if (root.entered[id])

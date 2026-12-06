@@ -26,15 +26,27 @@ Item {
     readonly property color fgDim: popup ? Theme.c.textDim : Theme.notchFgDim
     readonly property int pad: popup ? 14 : 12
 
+    // Espacio debajo de la tarjeta (en los avisos emergentes la columna no
+    // usa spacing: así, al irse, el hueco también se cierra de a poco).
+    property int gap: 0
+    readonly property real cardHeight: content.implicitHeight + pad * 2 + (timed ? 8 : 0)
+
     width: 380
-    height: content.implicitHeight + pad * 2
+    height: (cardHeight + gap) * (1 - collapse)
 
     // Un aviso nuevo entra desde la derecha (una sola vez: la lista se
     // rearma cada vez que llega otro).
     property real enter: 1
-    opacity: Theme.hard ? 1 : Math.min(1, enter * 1.4)
+    // Cuánto se corrió a la derecha (al deslizarlo o al irse).
+    property real swipe: 0
+    // Al irse, los de abajo suben de a poco (0 = entero, 1 = sin alto).
+    property real collapse: 0
+    property bool dragging: false
+    property bool leaving: false
+    readonly property real swipeOut: root.width + Theme.shadowOffset + 8
+    opacity: Theme.hard ? 1 : Math.min(1, enter * 1.4) * (1 - Math.min(1, Math.max(0, swipe) / width) * 0.8)
     transform: Translate {
-        x: (1 - Theme.frames(root.enter)) * 24
+        x: (1 - Theme.frames(root.enter)) * 24 + root.swipe
     }
 
     NumberAnimation {
@@ -47,15 +59,83 @@ Item {
         easing.type: Theme.hard ? Easing.Linear : Easing.OutCubic
     }
 
-    Component.onCompleted: if (root.popup && Notifs.firstShow(root.notification.id))
-        enterAnim.start()
+    // Aviso emergente: se va solo a los 5 s (o lo que pida la app), salvo
+    // los críticos. Con el mouse encima o mientras se arrastra, espera.
+    property real life: 1
+    readonly property bool timed: popup && !critical
+    readonly property int lifeMs: notification.expireTimeout > 0 ? notification.expireTimeout * 1000 : 5000
 
-    // Aviso emergente: se va solo, salvo los críticos. Con el mouse encima
-    // se queda.
-    Timer {
-        running: root.popup && !root.critical && !hover.containsMouse
-        interval: root.notification.expireTimeout > 0 ? root.notification.expireTimeout * 1000 : 6000
-        onTriggered: Notifs.hidePopup(root.notification)
+    onLifeChanged: if (root.timed)
+        Notifs.lifeLeft[root.notification.id] = root.life
+
+    NumberAnimation {
+        id: lifeAnim
+        target: root
+        property: "life"
+        to: 0
+        paused: running && (hover.containsMouse || root.dragging || root.leaving)
+        onFinished: root.leave(false)
+    }
+
+    Component.onCompleted: {
+        if (root.popup && Notifs.firstShow(root.notification.id))
+            enterAnim.start();
+        if (root.timed) {
+            root.life = Notifs.lifeOf(root.notification.id);
+            lifeAnim.duration = Math.max(1, root.lifeMs * root.life);
+            lifeAnim.start();
+        }
+    }
+
+    // Se va hacia la derecha y después cierra el hueco. dismiss = cerrarla
+    // del todo (botón de cerrar); si no, solo deja de ser aviso y queda en
+    // el centro de notificaciones.
+    property bool dismissOnLeave: false
+
+    function leave(dismiss) {
+        if (root.leaving)
+            return;
+        root.leaving = true;
+        root.dismissOnLeave = dismiss;
+        lifeAnim.stop();
+        leaveAnim.start();
+    }
+
+    SequentialAnimation {
+        id: leaveAnim
+
+        NumberAnimation {
+            target: root
+            property: "swipe"
+            to: root.swipeOut
+            duration: Theme.exitMs
+            easing.type: Theme.hard ? Easing.Linear : Easing.InCubic
+        }
+        NumberAnimation {
+            target: root
+            property: "collapse"
+            to: 1
+            duration: Theme.exitMs
+            easing.type: Theme.hard ? Easing.Linear : Easing.InOutCubic
+        }
+        ScriptAction {
+            script: {
+                if (root.dismissOnLeave)
+                    root.notification.dismiss();
+                else
+                    Notifs.hidePopup(root.notification);
+            }
+        }
+    }
+
+    // Si no se deslizó lo suficiente, vuelve a su lugar.
+    NumberAnimation {
+        id: backAnim
+        target: root
+        property: "swipe"
+        to: 0
+        duration: Theme.animMs
+        easing.type: Theme.hard ? Easing.Linear : Easing.OutBack
     }
 
     Rectangle {
@@ -63,24 +143,99 @@ Item {
         x: Theme.shadowOffset
         y: Theme.shadowOffset
         width: parent.width
-        height: parent.height
+        height: root.cardHeight
         color: Theme.c.shadow
     }
 
     Rectangle {
-        anchors.fill: parent
+        width: parent.width
+        height: root.cardHeight
         radius: Theme.radius(root.popup ? 24 : 16)
         color: root.popup ? Theme.c.surfaceHigh : Theme.notchRaised
         border.width: root.popup ? Theme.border : 0
         border.color: root.critical && Theme.hard ? Theme.c.accent2 : Theme.c.outline
     }
 
+    // Cuánto le queda al aviso: una barra abajo que se va vaciando (con el
+    // mouse encima se queda quieta).
+    Rectangle {
+        id: lifeTrack
+        visible: root.timed && root.lifeMs > 0
+        x: root.pad
+        y: root.cardHeight - height - 6
+        width: parent.width - root.pad * 2
+        height: 4
+        radius: Theme.radius(2)
+        // La pista tiene que verse también en paletas donde surfaceHighest
+        // casi no se distingue de la tarjeta.
+        color: Theme.mix(Theme.c.surfaceHigh, Theme.c.text, 0.14)
+
+        Rectangle {
+            width: parent.width * Theme.frames(root.life)
+            height: parent.height
+            radius: parent.radius
+            color: Theme.c.accent
+        }
+    }
+
     MouseArea {
         id: hover
-        anchors.fill: parent
+
+        // Para deslizar: dónde se apretó (en coordenadas que no se mueven
+        // con la tarjeta) y la última posición, para la velocidad.
+        property real startX: 0
+        property real lastX: 0
+        property real lastTime: 0
+        property real speed: 0
+
+        width: parent.width
+        height: root.cardHeight
         hoverEnabled: true
+        preventStealing: root.popup
+        cursorShape: root.dragging ? Qt.ClosedHandCursor : Qt.ArrowCursor
+
+        onPressed: mouse => {
+            if (!root.popup || root.leaving)
+                return;
+            backAnim.stop();
+            startX = mouse.x + root.swipe;
+            lastX = startX;
+            lastTime = Date.now();
+            speed = 0;
+        }
+        onPositionChanged: mouse => {
+            if (!pressed || !root.popup || root.leaving)
+                return;
+            const x = mouse.x + root.swipe;
+            const dx = x - startX;
+            if (!root.dragging && Math.abs(dx) < 8)
+                return;
+            root.dragging = true;
+            const now = Date.now();
+            if (now > lastTime)
+                speed = (x - lastX) / (now - lastTime);
+            lastX = x;
+            lastTime = now;
+            // Solo hacia el borde de la pantalla; hacia el otro lado, apenas.
+            root.swipe = dx > 0 ? dx : dx * 0.15;
+        }
+        onReleased: {
+            if (!root.dragging)
+                return;
+            root.dragging = false;
+            if (root.swipe > root.width * 0.35 || speed > 0.6)
+                root.leave(false);
+            else
+                backAnim.start();
+        }
+        onCanceled: {
+            root.dragging = false;
+            backAnim.start();
+        }
         // Clic en la tarjeta: la acción por defecto de la app, si tiene.
         onClicked: {
+            if (root.swipe !== 0 || root.leaving)
+                return;
             const def = (root.notification.actions ?? []).find(a => a.identifier === "default");
             if (def)
                 def.invoke();
@@ -246,7 +401,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.notification.dismiss()
+                    onClicked: root.popup ? root.leave(true) : root.notification.dismiss()
                 }
             }
         }

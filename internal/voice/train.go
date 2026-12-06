@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +76,15 @@ func TrainDir(home string) string { return filepath.Join(Dir(home), "train") }
 // TrainTools son los programas que hacen falta, con su paquete de Arch.
 var TrainTools = [][2]string{{"uv", "uv"}, {"gcc", "base-devel"}}
 
+// DefaultLearningRate es el ritmo de aprendizaje del generador al afinar
+// (el del discriminador es la mitad, la misma proporción que usa Piper).
+// Piper arranca en 2e-4, que sirve para entrenar desde cero, pero al afinar
+// es demasiado: las bases terminaron su entrenamiento en 1e-5, el
+// warmstart arranca el optimizador sin historia y Piper 1.8 nunca baja el
+// ritmo (entrena con optimización manual y no llama a los schedulers). Con
+// 2e-4 durante todas las vueltas la voz salía distorsionada.
+const DefaultLearningRate = 5e-5
+
 // Trainer prepara el entorno, entrena y exporta una voz.
 type Trainer struct {
 	Home      string
@@ -83,7 +93,13 @@ type Trainer struct {
 	Base      Base
 	Epochs    int // vueltas sobre el dataset
 	BatchSize int
-	Out       io.Writer
+	// LearningRate es el del generador; 0 = DefaultLearningRate al
+	// empezar, o el de la corrida al seguir.
+	LearningRate float64
+	// GPU es la placa con la que se entrena (DetectGPU); sin Kind, el
+	// procesador.
+	GPU GPU
+	Out io.Writer
 	// Exec corre un programa en dir mostrando su salida. Download baja un
 	// archivo. Se reemplazan en los tests.
 	Exec     func(ctx context.Context, dir string, name string, args ...string) error
@@ -107,33 +123,53 @@ func (t *Trainer) baseCkpt() string {
 
 func (t *Trainer) step(msg string) { fmt.Fprintln(t.Out, "\x1b[1m› "+msg+"\x1b[0m") }
 
+// run corre un programa con variables de entorno de más (con env, para que
+// Exec no tenga que saber de variables).
+func (t *Trainer) run(ctx context.Context, dir string, env []string, name string, args ...string) error {
+	if len(env) == 0 {
+		return t.Exec(ctx, dir, name, args...)
+	}
+	return t.Exec(ctx, dir, "env", append(append(env, name), args...)...)
+}
+
 // readyMark dice que el entorno quedó armado para esa versión.
 func (t *Trainer) readyMark() string { return filepath.Join(t.env(), ".cactus-ready") }
 
 // Setup arma el entorno de Python con piper-tts[train] desde el wheel
-// oficial y compila monotonic_align. Si ya estaba listo para
-// PiperVersion, no hace nada.
+// oficial, con PyTorch para la placa de video (GPU), y compila
+// monotonic_align. Si ya estaba listo para PiperVersion y esa placa, no
+// hace nada; si cambió la placa (o el entorno es de antes de que cactus la
+// anotara), reinstala PyTorch.
 func (t *Trainer) Setup(ctx context.Context) error {
-	ready := "piper-tts " + PiperVersion
-	if b, err := os.ReadFile(t.readyMark()); err == nil && strings.TrimSpace(string(b)) == ready {
+	ready := "piper-tts " + PiperVersion + " torch=" + t.GPU.Backend()
+	prev, err := os.ReadFile(t.readyMark())
+	if err == nil && strings.TrimSpace(string(prev)) == ready {
 		return nil
 	}
 	dir := TrainDir(t.Home)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	t.step(i18n.Tf("Armando el entorno de Python %s con PyTorch (varios GB; tarda la primera vez)", trainPython))
-	steps := [][]string{
-		{"uv", "venv", "--allow-existing", "--python", trainPython, t.env()},
-		// --torch-backend auto: CUDA con NVIDIA, ROCm con AMD, si no CPU.
-		// --only-binary: piper-tts siempre del wheel, nunca compilado.
-		{"uv", "pip", "install", "--python", t.python(), "--torch-backend", "auto", "--only-binary", "piper-tts",
-			"piper-tts[train]==" + PiperVersion, "setuptools"},
+	device := i18n.T("el procesador")
+	if t.GPU.OK() {
+		device = t.GPU.Name
 	}
-	for _, s := range steps {
-		if err := t.Exec(ctx, dir, s[0], s[1:]...); err != nil {
-			return fmt.Errorf("%s: %w", strings.Join(s, " "), err)
-		}
+	t.step(i18n.Tf("Armando el entorno de Python %s con PyTorch para %s (varios GB; tarda la primera vez)", trainPython, device))
+	if err := t.Exec(ctx, dir, "uv", "venv", "--allow-existing", "--python", trainPython, t.env()); err != nil {
+		return fmt.Errorf("uv venv: %w", err)
+	}
+	// --torch-backend: CUDA con NVIDIA y ROCm con AMD (uv elige la versión
+	// según el driver o la arquitectura), si no CPU.
+	// --only-binary: piper-tts siempre del wheel, nunca compilado.
+	install := []string{"pip", "install", "--python", t.python(), "--torch-backend", t.GPU.TorchBackend(), "--only-binary", "piper-tts"}
+	if len(prev) > 0 {
+		// El entorno ya tenía un PyTorch para otra placa (o para el
+		// procesador): uv no lo cambia si la versión ya cumple.
+		install = append(install, "--reinstall-package", "torch")
+	}
+	install = append(install, "piper-tts[train]=="+PiperVersion, "setuptools")
+	if err := t.run(ctx, dir, t.GPU.InstallEnv(), "uv", install...); err != nil {
+		return fmt.Errorf("uv %s: %w", strings.Join(install, " "), err)
 	}
 
 	t.step(i18n.T("Compilando monotonic_align"))
@@ -179,6 +215,25 @@ func checkSHA256(path, want string) error {
 	return nil
 }
 
+// gpuCheck sale con 3 si PyTorch no ve la placa (ROCm se ve como cuda).
+const gpuCheck = `import sys, torch
+if not torch.cuda.is_available():
+    sys.exit(3)
+print("PyTorch", torch.__version__, "·", torch.cuda.get_device_name(0))
+`
+
+// CheckGPU revisa que PyTorch pueda usar la placa: si no, el entrenamiento
+// correría en el procesador sin avisar.
+func (t *Trainer) CheckGPU(ctx context.Context) error {
+	if !t.GPU.OK() {
+		return nil
+	}
+	if err := t.run(ctx, TrainDir(t.Home), t.GPU.RunEnv(), t.python(), "-c", gpuCheck); err != nil {
+		return i18n.Errorf("PyTorch no puede usar la placa de video (%s): revisá el driver, o entrená en el procesador con --cpu (mucho más lento)", t.GPU.Name)
+	}
+	return nil
+}
+
 // FetchBase baja el checkpoint de partida si falta.
 func (t *Trainer) FetchBase(ctx context.Context) error {
 	if _, err := os.Stat(t.baseCkpt()); err == nil {
@@ -201,6 +256,48 @@ func (t *Trainer) LastCheckpoint() string {
 	return newest
 }
 
+// runInfo es lo que cactus anota de una corrida al empezarla.
+type runInfo struct {
+	LearningRate float64 `json:"learning_rate"`
+}
+
+func (t *Trainer) runInfoPath() string { return filepath.Join(t.RunDir(), "cactus-run.json") }
+
+// RunLearningRate es el ritmo de aprendizaje con el que se empezó la
+// corrida. ok es false si la corrida es de antes de que cactus lo anotara
+// (entrenaba con 2e-4, que distorsiona la voz).
+func (t *Trainer) RunLearningRate() (lr float64, ok bool) {
+	b, err := os.ReadFile(t.runInfoPath())
+	if err != nil {
+		return 0, false
+	}
+	var info runInfo
+	if json.Unmarshal(b, &info) != nil || info.LearningRate <= 0 {
+		return 0, false
+	}
+	return info.LearningRate, true
+}
+
+func (t *Trainer) learningRate() float64 {
+	if t.LearningRate > 0 {
+		return t.LearningRate
+	}
+	return DefaultLearningRate
+}
+
+func accelerator(g GPU) string {
+	if g.OK() {
+		return "gpu"
+	}
+	return "cpu"
+}
+
+func formatRate(f float64) string { return strconv.FormatFloat(f, 'g', -1, 64) }
+
+// Restart borra la corrida (checkpoints y caché) para empezar de cero. Las
+// grabaciones no se tocan.
+func (t *Trainer) Restart() error { return os.RemoveAll(t.RunDir()) }
+
 // trainArgs arma `python -m piper.train fit`. La primera vez parte de la
 // base con warmstart (copia los pesos que coinciden y arranca el
 // optimizador de cero, que es lo que piden los checkpoints con MRD); si se
@@ -218,10 +315,16 @@ func (t *Trainer) trainArgs(resume string) []string {
 		"--data.config_path", filepath.Join(run, t.Name+".onnx.json"),
 		"--data.batch_size", strconv.Itoa(t.BatchSize),
 		"--model.use_mrd", "true",
+		"--model.learning_rate", formatRate(t.learningRate()),
+		"--model.learning_rate_d", formatRate(t.learningRate() / 2),
 		// La métrica de calidad (UTMOS) baja y ejecuta código de otro repo
 		// con torch.hub: no se usa. Los checkpoints se eligen por val_mel.
 		"--model.mos_metric", "none",
 		"--trainer.max_epochs", strconv.Itoa(t.Epochs),
+		// Explícito: con gpu, si PyTorch no ve la placa falla en vez de
+		// entrenar en el procesador.
+		"--trainer.accelerator", accelerator(t.GPU),
+		"--trainer.devices", "1",
 		// Validar (y guardar) cada 10 vueltas: con pocos datos, guardar en
 		// cada una llena el disco y no aporta.
 		"--trainer.check_val_every_n_epoch", "10",
@@ -234,25 +337,116 @@ func (t *Trainer) trainArgs(resume string) []string {
 }
 
 // Train entrena (o sigue entrenando) hasta Epochs.
+//
+// Al seguir, el ritmo de aprendizaje es el que guardó el checkpoint (lo
+// trae el estado del optimizador): una corrida de antes de que cactus lo
+// anotara, o pedir otro, no se puede seguir y hay que empezarla de nuevo.
 func (t *Trainer) Train(ctx context.Context) error {
-	if err := os.MkdirAll(t.RunDir(), 0o755); err != nil {
-		return err
-	}
 	resume := t.LastCheckpoint()
 	if resume != "" {
+		saved, ok := t.RunLearningRate()
+		if !ok {
+			return i18n.Errorf("la corrida de %s se empezó con un ritmo de aprendizaje demasiado alto, que distorsiona la voz: empezala de nuevo con cactus tuna voice train %s --restart", t.Name, t.Name)
+		}
+		if t.LearningRate > 0 && t.LearningRate != saved {
+			return i18n.Errorf("la corrida de %s se empezó con --learning-rate %s; para cambiarlo, empezala de nuevo con --restart", t.Name, formatRate(saved))
+		}
+		t.LearningRate = saved
 		t.step(i18n.Tf("Sigo el entrenamiento desde %s", resume))
 	} else {
+		// La caché de Piper se nombra por número de línea y texto: una frase
+		// que se volvió a grabar seguiría con el audio viejo.
+		if err := t.Restart(); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(t.RunDir(), 0o755); err != nil {
+			return err
+		}
+		b, _ := json.Marshal(runInfo{LearningRate: t.learningRate()})
+		if err := os.WriteFile(t.runInfoPath(), append(b, '\n'), 0o644); err != nil {
+			return err
+		}
 		t.step(i18n.Tf("Entrenando %q: %d vueltas sobre tus grabaciones", t.Name, t.Epochs))
 	}
-	return t.Exec(ctx, t.RunDir(), t.python(), t.trainArgs(resume)...)
+	return t.run(ctx, t.RunDir(), t.GPU.RunEnv(), t.python(), t.trainArgs(resume)...)
 }
 
-// Export pasa el último checkpoint a ONNX y deja la voz en Dir, lista para
-// cactus tuna voice set. Devuelve la ruta del .onnx.
-func (t *Trainer) Export(ctx context.Context) (string, error) {
-	ckpt := t.LastCheckpoint()
+// Checkpoint es uno de los guardados de la corrida. Piper guarda los cinco
+// con menor val_mel (error del espectrograma en las frases de validación)
+// y last.ckpt.
+type Checkpoint struct {
+	Path   string
+	Epoch  int     // -1 en last.ckpt
+	ValMel float64 // -1 si no se sabe (last.ckpt)
+}
+
+func (c Checkpoint) Last() bool { return c.Epoch < 0 }
+
+var ckptName = regexp.MustCompile(`^epoch=(\d+)-val_mel=([0-9.]+)(-v\d+)?\.ckpt$`)
+
+// Checkpoints lista los checkpoints de la corrida, de la vuelta más vieja a
+// la más nueva, con last.ckpt (el más nuevo) al final.
+func (t *Trainer) Checkpoints() []Checkpoint {
+	var out []Checkpoint
+	m, _ := filepath.Glob(filepath.Join(t.RunDir(), "lightning_logs", "version_*", "checkpoints", "*.ckpt"))
+	for _, f := range m {
+		g := ckptName.FindStringSubmatch(filepath.Base(f))
+		if g == nil {
+			continue
+		}
+		epoch, _ := strconv.Atoi(g[1])
+		mel, err := strconv.ParseFloat(g[2], 64)
+		if err != nil {
+			continue
+		}
+		out = append(out, Checkpoint{Path: f, Epoch: epoch, ValMel: mel})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Epoch < out[j].Epoch })
+	if last := t.LastCheckpoint(); last != "" {
+		out = append(out, Checkpoint{Path: last, Epoch: -1, ValMel: -1})
+	}
+	return out
+}
+
+// BestCheckpoint es el de menor val_mel; si no hay ninguno con val_mel,
+// last.ckpt. ok es false si la corrida no dejó nada.
+func (t *Trainer) BestCheckpoint() (Checkpoint, bool) {
+	var best Checkpoint
+	found := false
+	for _, c := range t.Checkpoints() {
+		if c.Last() {
+			if !found {
+				best, found = c, true
+			}
+			continue
+		}
+		if !found || best.Last() || c.ValMel < best.ValMel {
+			best, found = c, true
+		}
+	}
+	return best, found
+}
+
+// CheckpointAt es el checkpoint guardado en la vuelta epoch.
+func (t *Trainer) CheckpointAt(epoch int) (Checkpoint, bool) {
+	for _, c := range t.Checkpoints() {
+		if c.Epoch == epoch {
+			return c, true
+		}
+	}
+	return Checkpoint{}, false
+}
+
+// Export pasa un checkpoint a ONNX (el path; "" = BestCheckpoint) y deja
+// la voz en Dir, lista para cactus tuna voice set. Devuelve la ruta del
+// .onnx.
+func (t *Trainer) Export(ctx context.Context, ckpt string) (string, error) {
 	if ckpt == "" {
-		return "", i18n.New("la corrida no dejó ningún checkpoint")
+		best, ok := t.BestCheckpoint()
+		if !ok {
+			return "", i18n.New("la corrida no dejó ningún checkpoint")
+		}
+		ckpt = best.Path
 	}
 	conf := filepath.Join(t.RunDir(), t.Name+".onnx.json")
 	if _, err := os.Stat(conf); err != nil {
@@ -264,7 +458,7 @@ func (t *Trainer) Export(ctx context.Context) (string, error) {
 		return "", err
 	}
 	tmp := onnx + ".part"
-	if err := t.Exec(ctx, t.RunDir(), t.python(), "-c", exportScript, "--checkpoint", ckpt, "--output-file", tmp); err != nil {
+	if err := t.run(ctx, t.RunDir(), t.GPU.RunEnv(), t.python(), "-c", exportScript, "--checkpoint", ckpt, "--output-file", tmp); err != nil {
 		os.Remove(tmp)
 		return "", fmt.Errorf("export_onnx: %w", err)
 	}
