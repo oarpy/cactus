@@ -402,13 +402,29 @@ PanelWindow {
                             color: row.modelData.icon !== "" ? Theme.c.surfaceHighest : row.current ? Theme.c.onAccent : (row.modelData.section === "Tuna" ? Theme.c.accent : Theme.c.accent2)
 
                             Image {
-                                visible: row.modelData.icon !== ""
+                                id: appIcon
+                                // Con check=true, iconPath devuelve "" si el tema no tiene el ícono
+                                // (en vez del cuadrado magenta y negro de "ícono faltante").
+                                readonly property string path: row.modelData.icon !== "" ? Quickshell.iconPath(row.modelData.icon, true) : ""
+                                readonly property bool ok: path !== "" && status !== Image.Error
+                                visible: ok
                                 anchors.centerIn: parent
                                 width: 30
                                 height: 30
                                 sourceSize: Qt.size(64, 64)
                                 smooth: !Theme.pixel
-                                source: row.modelData.icon !== "" ? Quickshell.iconPath(row.modelData.icon, "application-x-executable") : ""
+                                source: path
+                            }
+
+                            // App sin ícono: la inicial de su nombre.
+                            Text {
+                                visible: row.modelData.icon !== "" && !appIcon.ok
+                                anchors.centerIn: parent
+                                text: (row.modelData.title ?? "?").trim().charAt(0).toUpperCase()
+                                color: Theme.c.accent
+                                font.family: Theme.fontBody
+                                font.pixelSize: 22
+                                font.weight: Font.Bold
                             }
 
                             Icon {

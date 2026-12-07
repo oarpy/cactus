@@ -54,12 +54,28 @@ Item {
         }
 
         Image {
+            id: appIcon
+            // Con check=true, iconPath devuelve "" si el tema no tiene el ícono.
+            readonly property string path: Quickshell.iconPath(root.entry?.icon || root.appId, true)
+            readonly property bool ok: path !== "" && status !== Image.Error
+            visible: ok
             anchors.centerIn: parent
             width: Math.round(root.size * 0.57)
             height: width
             sourceSize: Qt.size(128, 128)
             smooth: !Theme.pixel
-            source: Quickshell.iconPath(root.entry?.icon ?? root.appId, "application-x-executable")
+            source: path
+        }
+
+        // App sin ícono: la inicial de su nombre.
+        Text {
+            visible: !appIcon.ok
+            anchors.centerIn: parent
+            text: ((root.entry?.name || root.appId || "?").trim().charAt(0)).toUpperCase()
+            color: Theme.c.accent
+            font.family: Theme.fontBody
+            font.pixelSize: Math.round(root.size * 0.42)
+            font.weight: Font.Bold
         }
     }
 
