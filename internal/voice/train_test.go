@@ -185,8 +185,11 @@ func TestTrainArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	argv := (*calls)[0].argv
-	if argv[0] != tr.python() || strings.Join(argv[1:4], " ") != "-m piper.train fit" {
+	if argv[0] != tr.python() || argv[1] != "-c" || argv[3] != "fit" {
 		t.Fatalf("comando: %v", argv)
+	}
+	if !strings.Contains(argv[2], "from piper.train import __main__") || !strings.Contains(argv[2], `!= "val_mos"`) || !strings.Contains(argv[2], "m.main()") {
+		t.Fatalf("el entrenamiento tiene que sacar el checkpoint por val_mos: %s", argv[2])
 	}
 	checks := map[string]string{
 		"--data.voice_name":          "mi-voz",

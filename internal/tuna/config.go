@@ -81,16 +81,16 @@ memory = true
 // voiceSection explica las claves de la voz. Se agrega al final de un
 // tuna.toml viejo la primera vez que se cambia la voz.
 const voiceSection = `
-# Voz de Tuna (Piper). Las voces se listan con: cactus tuna voice list
-# Un nombre (del catálogo o entrenado con cactus tuna voice train) o la ruta
-# a un .onnx propio, con su .onnx.json al lado.
+# Voz de Tuna (Piper o Kokoro). Las voces se listan con: cactus tuna voice list
+# Un nombre (del catálogo, como kokoro-dora, o entrenado con cactus tuna voice
+# train) o la ruta a un .onnx de Piper, con su .onnx.json al lado.
 voice = ""
-# Locutor, en voces que traen varios. Vacío: el de la voz.
+# Locutor, en voces de Piper que traen varios. Vacío: el de la voz.
 voice_speaker = ""
 # Velocidad: 1 normal, 1.15 un poco más rápido, 0.9 más pausado.
 voice_speed = 1.0
 # Entonación (0.3 pareja, 0.8 más expresiva) y ritmo entre sonidos
-# (0.3 parejo, 1.0 más suelto). 0: lo que trae la voz.
+# (0.3 parejo, 1.0 más suelto). 0: lo que trae la voz. Solo en Piper.
 voice_noise_scale = 0
 voice_noise_w = 0
 `
@@ -217,9 +217,14 @@ func (c Config) VoiceConfig(home string) voice.Config {
 		name = voice.DefaultVoice
 	}
 	cfg.PiperVoice = voice.VoicePath(home, name)
+	cfg.Voice = name
 	cfg.Style = voice.Style{Speaker: c.VoiceSpeaker, Speed: c.VoiceSpeed, NoiseScale: c.VoiceNoiseScale, NoiseW: c.VoiceNoiseW}
-	if v, ok := voice.FindVoice(name); ok && cfg.Style.Speaker == "" {
-		cfg.Style.Speaker = v.Speaker
+	if v, ok := voice.FindVoice(name); ok {
+		if v.Kokoro() {
+			cfg.KokoroVoice = v.Model
+		} else if cfg.Style.Speaker == "" {
+			cfg.Style.Speaker = v.Speaker
+		}
 	}
 	return cfg
 }

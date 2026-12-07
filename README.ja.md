@@ -151,7 +151,7 @@ cactus tuna            # 会話
 
 **音声で:** `Ctrl+Space` か `Super+Shift+T`（または `cactus tuna voice`）で依頼を聞き取ります。黙ると録音を止め、whisper.cpp で文字起こしし、Tuna が Piper（リオプラテンセ方言の音声 `es_AR-daniela`）で声に出して答えます。音声はすべてあなたのマシン上で処理されます。`cactus setup` がモデル（約 530 MB）を `~/.local/share/cactus/voice` にダウンロードします。音声を試すには `cactus tuna say "hola"` を実行します。
 
-**声を変える:** `cactus tuna voice list` で Piper のスペイン語音声を一覧表示し、`cactus tuna voice set es_MX-ald-medium` で変更します（なければダウンロードします）。話し方は `cactus tuna voice style --speed 1.15 --noise-scale 0.7 --noise-w 0.9` で調整できます（速度、抑揚、リズム。複数の話者を含む音声では `--speaker` で話者を選びます）。設定はすべて `tuna.toml`（`voice`、`voice_speed`、…）に保存され、自作の `.onnx` へのパスも指定できます。
+**声を変える:** `cactus tuna voice list` で Piper のスペイン語音声を一覧表示し、`cactus tuna voice set es_MX-ald-medium` で変更します（なければダウンロードします）。話し方は `cactus tuna voice style --speed 1.15 --noise-scale 0.7 --noise-w 0.9` で調整できます（速度、抑揚、リズム。複数の話者を含む音声では `--speaker` で話者を選びます）。設定はすべて `tuna.toml`（`voice`、`voice_speed`、…）に保存され、自作の `.onnx` へのパスも指定できます。**Kokoro** の声（女性の `kokoro-dora`、男性の `kokoro-alex`、サンタクロースの低い声の `kokoro-santa`）もあります。ラプラタ方言ではなく中立的なスペイン語で、Piper より聞き取りやすい声です。選ぶと `voice set` が `uv` で `~/.local/share/cactus/voice/kokoro` に kokoro-onnx の Python 環境を作り、Kokoro-82M モデル（Apache 2.0、約 350 MB）をダウンロードします。グラフィックカードは不要で CPU で動きます。`style` のうち使われるのは `--speed` だけです。
 
 **自分の声を学習させる**（あなた自身か、同意を得た人の声）:
 

@@ -27,14 +27,15 @@ func voiceFiles(home, voiceName string, wake bool) [][2]string {
 	return files
 }
 
-// VoiceDownloads son el .onnx y el .onnx.json de una voz del catálogo
-// (nada si no es del catálogo).
+// VoiceDownloads son el .onnx y el .onnx.json de una voz de Piper del
+// catálogo (nada si no es del catálogo o es de Kokoro, que se instala con
+// voice.KokoroSetup).
 func VoiceDownloads(home, name string) [][2]string {
 	if name == "" {
 		name = voice.DefaultVoice
 	}
 	v, ok := voice.FindVoice(name)
-	if !ok {
+	if !ok || v.Kokoro() {
 		return nil
 	}
 	onnx := voice.VoicePath(home, v.ID)
@@ -136,7 +137,11 @@ func voiceStep(ctx context.Context, e Env) ([]string, error) {
 	if len(out) == 0 {
 		out = []string{i18n.T("Los modelos de voz ya estaban descargados")}
 	}
-	if p := cfg.VoiceConfig(e.Home).PiperVoice; !fileExists(p) {
+	if vc := cfg.VoiceConfig(e.Home); vc.KokoroVoice != "" {
+		if !voice.KokoroReady(e.Home) {
+			out = append(out, i18n.Tf("Aviso: la voz de tuna.toml (%s) es de Kokoro y no está instalado; instalalo con cactus tuna voice set %s", cfg.Voice, cfg.Voice))
+		}
+	} else if p := vc.PiperVoice; !fileExists(p) {
 		out = append(out, i18n.Tf("Aviso: la voz de tuna.toml (%s) no está en %s; elegí otra con cactus tuna voice set", cfg.Voice, e.rel(p)))
 	}
 	if e.SystemctlUser != nil {

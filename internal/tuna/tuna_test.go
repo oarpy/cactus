@@ -342,6 +342,11 @@ func TestVoiceConfig(t *testing.T) {
 	if LoadConfig(p).VoiceConfig("/h").Style.Speaker != "1" {
 		t.Fatal("el locutor elegido gana")
 	}
+	SetConfigValue(p, "voice", "kokoro-alex")
+	if vc := LoadConfig(p).VoiceConfig("/h"); vc.KokoroVoice != "em_alex" || vc.Voice != "kokoro-alex" || vc.Home != "/h" || vc.Style.Speed != 1.15 {
+		t.Fatalf("voz de Kokoro: %+v", vc)
+	}
+	SetConfigValue(p, "voice", "es_ES-sharvard-medium")
 	if c.Provider != "auto" || c.OllamaModel != DefaultOllamaModel {
 		t.Fatalf("no tiene que tocar lo demás: %+v", c)
 	}

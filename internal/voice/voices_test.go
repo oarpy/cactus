@@ -3,6 +3,7 @@ package voice
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,14 +34,23 @@ func TestVoiceCatalog(t *testing.T) {
 	if _, ok := FindVoice(DefaultVoice); !ok {
 		t.Fatal("la voz por defecto tiene que estar en el catálogo")
 	}
+	kokoro := 0
 	for _, v := range Voices {
-		if !strings.HasPrefix(v.ID, "es_") || !strings.HasSuffix(v.URL(), "/"+v.ID+".onnx") || !strings.Contains(v.URL(), "/"+v.Path) {
+		if v.Kokoro() {
+			kokoro++
+			if !strings.HasPrefix(v.ID, "kokoro-") || !strings.HasPrefix(v.Model, "e") || v.Path != "" {
+				t.Errorf("voz de Kokoro mal armada: %+v", v)
+			}
+		} else if !strings.HasPrefix(v.ID, "es_") || !strings.HasSuffix(v.URL(), "/"+v.ID+".onnx") || !strings.Contains(v.URL(), "/"+v.Path) {
 			t.Errorf("voz mal armada: %+v → %s", v, v.URL())
 		}
 		// Los nombres de voces entrenadas no pueden pisar las del catálogo.
 		if CheckName(v.ID) == nil {
 			t.Errorf("%s pasa como nombre de voz propia", v.ID)
 		}
+	}
+	if kokoro != 3 {
+		t.Errorf("tiene que haber tres voces de Kokoro, hay %d", kokoro)
 	}
 }
 
@@ -196,5 +206,85 @@ func TestDatasetCheckMissingAudio(t *testing.T) {
 	os.WriteFile(ds.Metadata(), []byte("0001.wav|Hola.\n"), 0o644)
 	if _, _, err := ds.Check(); err == nil {
 		t.Fatal("tiene que avisar que falta el audio")
+	}
+}
+
+func TestKokoroArgs(t *testing.T) {
+	cfg := Config{KokoroVoice: "ef_dora", Style: Style{Speed: 1.15}}
+	args := kokoroArgs("/home/ana", cfg, "/tmp/x.wav")
+	want := []string{"-I", "-c", kokoroScript, "/home/ana/.local/share/cactus/voice/kokoro/kokoro-v1.0.onnx",
+		"/home/ana/.local/share/cactus/voice/kokoro/voices-v1.0.bin", "ef_dora", "1.150", "/tmp/x.wav"}
+	if !slices.Equal(args, want) {
+		t.Fatalf("argumentos: %q", args[2:])
+	}
+	for in, want := range map[float64]string{0: "1.000", 0.2: "0.500", 1: "1.000", 3: "2.000"} {
+		if got := kokoroSpeed(in); got != want {
+			t.Errorf("velocidad %g: %s, quiero %s", in, got, want)
+		}
+	}
+	if !strings.Contains(kokoroScript, `lang="es"`) || !strings.Contains(kokoroScript, "sys.stdin.read()") {
+		t.Fatal("el script tiene que leer el texto de stdin y hablar en español")
+	}
+}
+
+func TestKokoroSetupInstall(t *testing.T) {
+	home := t.TempDir()
+	old := kokoroFiles
+	defer func() { kokoroFiles = old }()
+	kokoroFiles = []struct{ Name, SHA256 string }{
+		{"kokoro-v1.0.onnx", "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"}, // "x"
+		{"voices-v1.0.bin", "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"},
+	}
+	var cmds, urls []string
+	k := KokoroSetup{Home: home, Out: io.Discard,
+		Exec: func(_ context.Context, _ string, name string, args ...string) error {
+			cmds = append(cmds, name+" "+strings.Join(args, " "))
+			if len(args) > 0 && args[0] == "venv" {
+				os.MkdirAll(filepath.Dir(kokoroPythonBin(home)), 0o755)
+				return os.WriteFile(kokoroPythonBin(home), nil, 0o755)
+			}
+			return nil
+		},
+		Download: func(_ context.Context, url, dst string) error {
+			urls = append(urls, url)
+			return os.WriteFile(dst, []byte("x"), 0o644)
+		},
+	}
+	if KokoroReady(home) {
+		t.Fatal("no está instalado todavía")
+	}
+	if err := k.Install(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 2 || !strings.Contains(cmds[1], "kokoro-onnx=="+KokoroOnnxVersion) || len(urls) != 2 ||
+		!strings.HasPrefix(urls[0], kokoroRelease) || !KokoroReady(home) {
+		t.Fatalf("comandos %q, descargas %q", cmds, urls)
+	}
+	cmds, urls = nil, nil
+	if err := k.Install(context.Background()); err != nil || len(cmds)+len(urls) != 0 {
+		t.Fatalf("instalado no hace nada: %v %q %q", err, cmds, urls)
+	}
+
+	// Una descarga que no coincide con la suma no queda.
+	os.Remove(kokoroMark(home))
+	os.WriteFile(kokoroModel(home), []byte("roto"), 0o644)
+	k.Download = func(_ context.Context, _, dst string) error { return os.WriteFile(dst, []byte("otro"), 0o644) }
+	if err := k.Install(context.Background()); err == nil || KokoroReady(home) {
+		t.Fatal("un modelo con otra suma tiene que fallar")
+	}
+	if _, err := os.Stat(kokoroModel(home)); err == nil {
+		t.Fatal("el modelo roto tiene que borrarse")
+	}
+}
+
+func TestSpeakKokoroNotInstalled(t *testing.T) {
+	cfg := Config{Home: t.TempDir(), KokoroVoice: "ef_dora", Voice: "kokoro-dora"}
+	err := speakKokoro(context.Background(), cfg, "hola", filepath.Join(cfg.Home, "x.wav"))
+	if err == nil || !strings.Contains(err.Error(), "cactus tuna voice set kokoro-dora") {
+		t.Fatalf("sin Kokoro tiene que decir cómo instalarlo: %v", err)
+	}
+	// Sin Kokoro ni la voz de Piper por defecto, Speak devuelve el error.
+	if err := Speak(context.Background(), cfg, "hola"); err == nil || !strings.Contains(err.Error(), "Kokoro") {
+		t.Fatalf("Speak: %v", err)
 	}
 }

@@ -385,6 +385,14 @@ func TestVoiceStepUsesConfiguredVoice(t *testing.T) {
 	if !strings.Contains(strings.Join(acts, "\n"), "cactus tuna voice set") {
 		t.Fatalf("tiene que avisar que la voz no está: %v", acts)
 	}
+
+	// Kokoro no se baja como una voz de Piper: se instala al elegirla.
+	urls = nil
+	tuna.SetConfigValue(conf, "voice", "kokoro-dora")
+	acts, _ = voiceStep(context.Background(), e)
+	if len(urls) != 0 || !strings.Contains(strings.Join(acts, "\n"), "cactus tuna voice set kokoro-dora") {
+		t.Fatalf("Kokoro sin instalar: descargas %v, avisos %v", urls, acts)
+	}
 }
 
 // La pantalla de cactus: el script de root deja tuigreet de respaldo y

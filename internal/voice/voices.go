@@ -11,14 +11,20 @@ import (
 	"github.com/oarpy/cactus/internal/i18n"
 )
 
-// Voice es una voz de Piper que cactus sabe descargar.
+// Voice es una voz que cactus sabe descargar: de Piper, o de Kokoro si
+// Engine es EngineKokoro.
 type Voice struct {
-	ID      string // nombre del archivo sin .onnx
+	ID      string // nombre del archivo sin .onnx (en Kokoro, solo el nombre)
 	Label   string
 	Desc    string
 	Path    string // ruta dentro de rhasspy/piper-voices
 	Speaker string // locutor por defecto en voces con varios ("": el del modelo)
+	Engine  string // "" (Piper) o EngineKokoro
+	Model   string // en Kokoro, el nombre de la voz dentro de voices-v1.0.bin
 }
+
+// Kokoro dice si la voz es de Kokoro.
+func (v Voice) Kokoro() bool { return v.Engine == EngineKokoro }
 
 // DefaultVoice es la voz de Tuna si tuna.toml no dice otra.
 const DefaultVoice = "es_AR-daniela-high"
@@ -34,6 +40,9 @@ var Voices = []Voice{
 	{ID: "es_MX-claude-high", Label: "Claude", Desc: "Mujer, mexicana, calidad alta", Path: "es/es_MX/claude/high/"},
 	{ID: "es_ES-sharvard-medium", Label: "Sharvard (hombre)", Desc: "Hombre, español de España; misma voz que Sharvard (mujer) con otro locutor", Path: "es/es_ES/sharvard/medium/", Speaker: "0"},
 	{ID: "es_ES-carlfm-x_low", Label: "Carl", Desc: "Hombre, español de España, calidad baja (liviana)", Path: "es/es_ES/carlfm/x_low/"},
+	{ID: "kokoro-dora", Label: "Dora", Desc: "Mujer, español neutro, muy clara (Kokoro)", Engine: EngineKokoro, Model: "ef_dora"},
+	{ID: "kokoro-alex", Label: "Alex", Desc: "Hombre, español neutro, muy clara (Kokoro)", Engine: EngineKokoro, Model: "em_alex"},
+	{ID: "kokoro-santa", Label: "Santa", Desc: "Hombre, voz grave de Papá Noel, español neutro (Kokoro)", Engine: EngineKokoro, Model: "em_santa"},
 }
 
 // FindVoice busca una voz del catálogo por ID.
@@ -115,6 +124,9 @@ var voiceName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 func CheckName(name string) error {
 	if !voiceName.MatchString(name) {
 		return i18n.Errorf("el nombre %q no sirve: usá minúsculas, números, - o _ (hasta 40)", name)
+	}
+	if _, ok := FindVoice(name); ok {
+		return i18n.Errorf("%s es una voz del catálogo: elegí otro nombre", name)
 	}
 	return nil
 }
