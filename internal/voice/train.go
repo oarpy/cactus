@@ -298,14 +298,14 @@ func formatRate(f float64) string { return strconv.FormatFloat(f, 'g', -1, 64) }
 // grabaciones no se tocan.
 func (t *Trainer) Restart() error { return os.RemoveAll(t.RunDir()) }
 
-// trainArgs arma `python -m piper.train fit`. La primera vez parte de la
-// base con warmstart (copia los pesos que coinciden y arranca el
+// trainArgs arma `python -m piper.train fit`, a través de trainScript. La
+// primera vez parte de la base con warmstart (copia los pesos que coinciden y arranca el
 // optimizador de cero, que es lo que piden los checkpoints con MRD); si se
 // cortó, sigue desde resume con todo su estado.
 func (t *Trainer) trainArgs(resume string) []string {
 	run := t.RunDir()
 	args := []string{
-		"-m", "piper.train", "fit",
+		"-c", trainScript, "fit",
 		"--data.voice_name", t.Name,
 		"--data.csv_path", t.Dataset.Metadata(),
 		"--data.audio_dir", t.Dataset.Wavs(),
@@ -474,6 +474,16 @@ func (t *Trainer) Export(ctx context.Context, ckpt string) (string, error) {
 	}
 	return onnx, os.Rename(tmp, onnx)
 }
+
+// trainScript corre piper.train sin el checkpoint que Piper elige por
+// val_mos. Ese valor solo existe con la métrica de calidad, que cactus
+// apaga (--model.mos_metric none), y entonces Lightning corta el
+// entrenamiento en la primera validación en vez de saltear el checkpoint.
+// Los checkpoints por val_mel y last.ckpt quedan igual.
+const trainScript = `from piper.train import __main__ as m
+m._DEFAULT_CALLBACKS[:] = [c for c in m._DEFAULT_CALLBACKS if getattr(c, "monitor", None) != "val_mos"]
+m.main()
+`
 
 // exportScript corre piper.train.export_onnx con el exportador de ONNX de
 // TorchScript. Piper llama a torch.onnx.export sin decir cuál: desde
