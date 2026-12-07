@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -20,6 +21,9 @@ type Config struct {
 	WhisperModel string // archivo ggml de whisper.cpp para los pedidos
 	WakeModel    string // modelo más chico y rápido para detectar "Tuna"
 	PiperVoice   string // archivo .onnx de Piper (con su .onnx.json al lado)
+	KokoroVoice  string // voz de Kokoro (ef_dora…); si está, habla Kokoro y no Piper
+	Voice        string // nombre de la voz en tuna.toml, para los mensajes
+	Home         string // carpeta del usuario, donde está Kokoro
 	Style        Style  // velocidad, entonación y locutor
 	Language     string // "es"
 }
@@ -43,6 +47,8 @@ func DefaultConfig(home string) Config {
 		WhisperModel: filepath.Join(d, WhisperModelName),
 		WakeModel:    filepath.Join(d, WakeModelName),
 		PiperVoice:   VoicePath(home, DefaultVoice),
+		Voice:        DefaultVoice,
+		Home:         home,
 		Language:     "es",
 	}
 }
@@ -211,18 +217,12 @@ func cleanTranscript(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// Speak lee un texto en voz alta con Piper y lo reproduce con PipeWire.
+// Speak lee un texto en voz alta con Piper (o Kokoro, si la voz es de
+// Kokoro) y lo reproduce con PipeWire.
 func Speak(ctx context.Context, cfg Config, text string) error {
 	text = speakable(text)
 	if text == "" {
 		return nil
-	}
-	bin, err := findPiper()
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(cfg.PiperVoice); err != nil {
-		return i18n.Errorf("falta la voz de Piper en %s: corré cactus setup o elegí otra con cactus tuna voice set", cfg.PiperVoice)
 	}
 	f, err := os.CreateTemp("", "cactus-tuna-*.wav")
 	if err != nil {
@@ -230,7 +230,28 @@ func Speak(ctx context.Context, cfg Config, text string) error {
 	}
 	f.Close()
 	defer os.Remove(f.Name())
+	if cfg.KokoroVoice != "" {
+		err := speakKokoro(ctx, cfg, text, f.Name())
+		if err == nil {
+			return exec.CommandContext(ctx, "pw-play", f.Name()).Run()
+		}
+		// Sin Kokoro (se borró o no se instaló), mejor la voz de Piper por
+		// defecto que una Tuna muda.
+		fallback := VoicePath(cfg.Home, DefaultVoice)
+		if _, statErr := os.Stat(fallback); cfg.Home == "" || statErr != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, i18n.Tf("%v; hablo con %s", err, DefaultVoice))
+		cfg.KokoroVoice, cfg.PiperVoice, cfg.Style = "", fallback, Style{Speed: cfg.Style.Speed}
+	}
 
+	bin, err := findPiper()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(cfg.PiperVoice); err != nil {
+		return i18n.Errorf("falta la voz de Piper en %s: corré cactus setup o elegí otra con cactus tuna voice set", cfg.PiperVoice)
+	}
 	cmd := exec.CommandContext(ctx, bin, piperArgs(cfg, f.Name())...)
 	cmd.Stdin = strings.NewReader(text)
 	if out, err := cmd.CombinedOutput(); err != nil {

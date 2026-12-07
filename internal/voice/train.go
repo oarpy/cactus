@@ -203,12 +203,19 @@ func (t *Trainer) Setup(ctx context.Context) error {
 	return os.WriteFile(t.readyMark(), []byte(ready+"\n"), 0o644)
 }
 
+// checkSHA256 lee de a partes: el modelo de Kokoro pesa 325 MB.
 func checkSHA256(path, want string) error {
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	if got := fmt.Sprintf("%x", sha256.Sum256(b)); got != want {
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	if got := fmt.Sprintf("%x", h.Sum(nil)); got != want {
 		os.Remove(path)
 		return i18n.Errorf("%s no coincide con la suma esperada (%s)", path, got)
 	}

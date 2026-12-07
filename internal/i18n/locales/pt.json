@@ -763,5 +763,11 @@
   "PyTorch no trae %s: uso el código de %s (HSA_OVERRIDE_GFX_VERSION=%s), como se hace con estas placas.": "O PyTorch não traz %s: uso o código de %s (HSA_OVERRIDE_GFX_VERSION=%s), como se faz com essas placas.",
   "el procesador": "o processador",
   "entrena en el procesador aunque haya placa de video": "treina no processador mesmo que haja placa de vídeo",
-  "uso: cactus tuna voice train <nombre> [--base ald|davefx] [--epochs N] [--batch-size N] [--dataset carpeta] [--learning-rate X] [--restart] [--cpu] [--yes]": "uso: cactus tuna voice train <nome> [--base ald|davefx] [--epochs N] [--batch-size N] [--dataset pasta] [--learning-rate X] [--restart] [--cpu] [--yes]"
+  "uso: cactus tuna voice train <nombre> [--base ald|davefx] [--epochs N] [--batch-size N] [--dataset carpeta] [--learning-rate X] [--restart] [--cpu] [--yes]": "uso: cactus tuna voice train <nome> [--base ald|davefx] [--epochs N] [--batch-size N] [--dataset pasta] [--learning-rate X] [--restart] [--cpu] [--yes]",
+  "Aviso: la voz de tuna.toml (%s) es de Kokoro y no está instalado; instalalo con cactus tuna voice set %s": "Aviso: a voz do tuna.toml (%s) é do Kokoro e ele não está instalado; instale com cactus tuna voice set %s",
+  "Instalando Kokoro: un entorno de Python con kokoro-onnx y el modelo (unos 500 MB la primera vez)": "Instalando o Kokoro: um ambiente Python com kokoro-onnx e o modelo (uns 500 MB na primeira vez)",
+  "Kokoro no está instalado: corré cactus tuna voice set %s": "O Kokoro não está instalado: rode cactus tuna voice set %s",
+  "kokoro falló: %v: %s": "o kokoro falhou: %v: %s",
+  "no se pudo instalar Kokoro: %w": "não foi possível instalar o Kokoro: %w",
+  "%v; hablo con %s": "%v; falo com %s"
 }

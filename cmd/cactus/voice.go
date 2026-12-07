@@ -95,7 +95,8 @@ func voiceEntries(home string) []voiceEntry {
 	var out []voiceEntry
 	for _, v := range voice.Voices {
 		p := voice.VoicePath(home, v.ID)
-		out = append(out, voiceEntry{ID: v.ID, Label: v.Label, Desc: v.Desc, Installed: installed[v.ID], Current: p == current})
+		ok := installed[v.ID] || v.Kokoro() && voice.KokoroReady(home)
+		out = append(out, voiceEntry{ID: v.ID, Label: v.Label, Desc: v.Desc, Installed: ok, Current: p == current})
 		delete(installed, v.ID)
 	}
 	for _, n := range voice.Installed(home) {
@@ -136,8 +137,19 @@ func voiceList(home string, asJSON bool) error {
 }
 
 // voiceSet cambia la voz en tuna.toml. Una del catálogo se descarga si
-// falta; una entrenada o una ruta tienen que existir.
+// falta (las de Kokoro instalan Kokoro); una entrenada o una ruta tienen
+// que existir.
 func voiceSet(ctx context.Context, home, name string) error {
+	if v, ok := voice.FindVoice(name); ok && v.Kokoro() {
+		if err := installMissing(ctx, os.Stdout, [][2]string{{"uv", "uv"}}); err != nil {
+			return err
+		}
+		k := voice.KokoroSetup{Home: home, Out: os.Stdout, Exec: voice.ExecTo(os.Stdout), Download: setup.Download}
+		if err := k.Install(ctx); err != nil {
+			return i18n.Errorf("no se pudo instalar Kokoro: %w", err)
+		}
+		return useVoice(ctx, name)
+	}
 	if strings.HasPrefix(name, "~/") || strings.ContainsRune(name, '/') {
 		abs, err := filepath.Abs(voice.VoicePath(home, name))
 		if err != nil {
@@ -161,6 +173,11 @@ func voiceSet(ctx context.Context, home, name string) error {
 	if err := ensurePiper(ctx); err != nil {
 		return err
 	}
+	return useVoice(ctx, name)
+}
+
+// useVoice deja la voz elegida en tuna.toml y reinicia la escucha.
+func useVoice(ctx context.Context, name string) error {
 	if err := tuna.SetConfigValue(tunaConfigPath(), "voice", name); err != nil {
 		return err
 	}
@@ -391,9 +408,6 @@ func voiceTrain(ctx context.Context, home string, args []string) error {
 	}
 	if err := voice.CheckName(name); err != nil {
 		return err
-	}
-	if _, ok := voice.FindVoice(name); ok {
-		return i18n.Errorf("%s es una voz del catálogo: elegí otro nombre", name)
 	}
 	out, done, err := trainLog(home)
 	if err != nil {
