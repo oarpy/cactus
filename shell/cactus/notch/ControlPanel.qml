@@ -807,7 +807,7 @@ Item {
         MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: NotchState.open("notifications", NotchState.screen, NotchState.anchorX)
+            onClicked: NotchState.open("notifications", NotchState.screen, NotchState.anchorX, NotchState.fromNotch)
         }
     }
 }

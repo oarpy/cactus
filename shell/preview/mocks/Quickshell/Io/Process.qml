@@ -5,9 +5,14 @@ import QtQml
 QtObject {
     property var command
     property bool running
+    property bool stdinEnabled: false
     property QtObject stdout
     property QtObject stderr
+    signal started()
     signal exited(int exitCode)
+    // Lo que se le escribe al proceso (bluetoothctl).
+    property var written: []
+    function write(data) { written.push(data) }
     function fixture() {
         const c = (command ?? []).join(" ");
         if (c.includes("tuna ask")) return "tuna-ask.jsonl";
@@ -35,6 +40,10 @@ QtObject {
     Component.onCompleted: { ready = true; if (running) run(); }
     onRunningChanged: if (running && ready) run();
     function run() {
+        started();
+        // bluetoothctl queda corriendo (es el agente);
+        if ((command ?? []).join(" ").includes("bluetoothctl"))
+            return;
         const x = new XMLHttpRequest();
         x.open("GET", "file://@DATA@/" + fixture(), false);
         x.send();

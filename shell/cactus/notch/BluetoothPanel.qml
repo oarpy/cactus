@@ -88,21 +88,20 @@ Item {
                 required property var modelData
                 icon: root.icon(modelData)
                 label: modelData.deviceName
-                detail: modelData.pairing ? I18n.tr("Vinculando…") : modelData.address
-                onClicked: modelData.pairing ? modelData.cancelPair() : modelData.pair()
-
-                // Al terminar de vincular: confiar y conectar.
-                Connections {
-                    target: modelData
-
-                    function onPairedChanged() {
-                        if (modelData.paired) {
-                            modelData.trusted = true;
-                            modelData.connect();
-                        }
-                    }
-                }
+                detail: (modelData.pairing || BluetoothPair.pairing === modelData.address) ? I18n.tr("Vinculando…") : modelData.address
+                onClicked: (modelData.pairing || BluetoothPair.pairing === modelData.address) ? BluetoothPair.cancel(modelData.address) : BluetoothPair.pair(modelData.address)
             }
+        }
+
+        Text {
+            visible: BluetoothPair.message !== ""
+            width: parent.width
+            topPadding: 4
+            wrapMode: Text.Wrap
+            text: BluetoothPair.message
+            color: Theme.notchFgDim
+            font.family: Theme.fontBody
+            font.pixelSize: Theme.pixel ? 18 : 13
         }
 
         Item {

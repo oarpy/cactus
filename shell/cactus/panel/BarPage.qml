@@ -439,6 +439,7 @@ Page {
                 scale: previewBox.width / width
                 transformOrigin: Item.TopLeft
                 screen: Quickshell.screens[0] ?? null
+                reportsCenter: false
                 enabled: false
             }
         }

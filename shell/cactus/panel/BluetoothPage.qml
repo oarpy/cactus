@@ -134,31 +134,28 @@ Page {
                 width: parent.width
                 icon: root.deviceIcon(modelData)
                 title: modelData.deviceName
-                detail: modelData.pairing ? I18n.tr("Vinculando…") : modelData.address
-
-                // Al terminar de vincular: confiar y conectar.
-                Connections {
-                    target: near.modelData
-
-                    function onPairedChanged() {
-                        if (near.modelData.paired) {
-                            near.modelData.trusted = true;
-                            near.modelData.connect();
-                        }
-                    }
-                }
+                detail: (modelData.pairing || BluetoothPair.pairing === modelData.address) ? I18n.tr("Vinculando…") : modelData.address
 
                 Button {
-                    text: near.modelData.pairing ? I18n.tr("Cancelar") : I18n.tr("Vincular")
-                    filled: !near.modelData.pairing
+                    text: (near.modelData.pairing || BluetoothPair.pairing === near.modelData.address) ? I18n.tr("Cancelar") : I18n.tr("Vincular")
+                    filled: !(near.modelData.pairing || BluetoothPair.pairing === near.modelData.address)
                     onClicked: {
-                        if (near.modelData.pairing)
-                            near.modelData.cancelPair();
+                        if (near.modelData.pairing || BluetoothPair.pairing === near.modelData.address)
+                            BluetoothPair.cancel(near.modelData.address);
                         else
-                            near.modelData.pair();
+                            BluetoothPair.pair(near.modelData.address);
                     }
                 }
             }
+        }
+
+        Text {
+            visible: BluetoothPair.message !== ""
+            text: BluetoothPair.message
+            color: Theme.c.textDim
+            font.family: Theme.fontBody
+            font.pixelSize: Theme.pixel ? 22 : 15
+            wrapMode: Text.Wrap
         }
     }
 }

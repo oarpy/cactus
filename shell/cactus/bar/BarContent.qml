@@ -9,6 +9,10 @@ id: content
 
 property var barWindow
 property var screen
+// La barra de verdad le cuenta al notch dónde quedó su centro. La vista
+// previa de Ajustes no: escribe a la misma pantalla y dejaría los paneles
+// del notch en el lugar equivocado.
+property bool reportsCenter: true
 readonly property bool solid: BarCatalog.style === "solid"
 readonly property bool atBottom: BarCatalog.position === "bottom"
 
@@ -45,8 +49,8 @@ readonly property bool atBottom: BarCatalog.position === "bottom"
         id: center
         readonly property var body: BarCatalog.notch ? notchBar : centerZone
         // Para que los paneles del notch salgan del mismo lugar.
-        onXChanged: NotchState.setCenter(content.screen?.name ?? "", x + width / 2)
-        onWidthChanged: NotchState.setCenter(content.screen?.name ?? "", x + width / 2)
+        onXChanged: if (content.reportsCenter) NotchState.setCenter(content.screen?.name ?? "", x + width / 2)
+        onWidthChanged: if (content.reportsCenter) NotchState.setCenter(content.screen?.name ?? "", x + width / 2)
         width: body.implicitWidth
         height: parent.height
         x: {

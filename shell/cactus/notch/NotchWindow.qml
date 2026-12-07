@@ -134,10 +134,13 @@ PanelWindow {
     WlrLayershell.namespace: "cactus-notch"
 
     // Con la barra arriba y notch, el panel sale del notch. Si no (barra
-    // abajo o sin notch), es una tarjeta pegada a la barra, sobre el módulo
-    // que se tocó.
-    readonly property bool attached: BarCatalog.notch
+    // abajo, sin notch o abierto desde un módulo de los costados), es una
+    // tarjeta pegada a la barra, sobre el módulo que se tocó.
+    readonly property bool attached: BarCatalog.notch && NotchState.fromNotch
     readonly property bool atBottom: BarCatalog.position === "bottom"
+    // La tarjeta de un módulo va debajo de la barra si está arriba y arriba
+    // de la barra si está abajo.
+    readonly property bool below: !win.atBottom
 
     Reveal {
         id: reveal
@@ -176,8 +179,9 @@ PanelWindow {
 
         x: Math.round(Math.max(win.attached ? 0 : 8, Math.min(parent.width - width - (win.attached ? 0 : 8), centerX - width / 2)))
         // Con notch, pegado al borde de la barra (arriba o abajo); sin notch,
-        // una tarjeta al lado de la barra.
-        y: win.attached ? (win.atBottom ? parent.height - height : 0) : (win.atBottom ? parent.height - BarCatalog.height - 8 - height : BarCatalog.height + 8)
+        // una tarjeta al lado de la barra, sobre el módulo: debajo si la
+        // barra está arriba y arriba si está abajo.
+        y: win.attached ? (win.atBottom ? parent.height - height : 0) : (win.below ? BarCatalog.height + 8 : parent.height - BarCatalog.height - 8 - height)
         width: contentWidth + flare * 2
         height: headHeight + (loader.item ? loader.item.implicitHeight + (win.attached ? 18 : 32) : 0)
         opacity: reveal.opacity

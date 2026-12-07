@@ -18,6 +18,9 @@ Singleton {
     // Dónde está el módulo que lo abrió (x en la pantalla; -1: ninguno). Sin
     // notch (barra abajo), el panel sale ahí.
     property real anchorX: -1
+    // El panel se abrió desde el notch (o por IPC): sale del notch. Si se
+    // abrió desde un módulo de los costados, sale sobre ese módulo.
+    property bool fromNotch: true
 
     // Dónde quedó el centro del notch en cada pantalla (por nombre): si no
     // entra en el medio, la barra lo corre, y los paneles tienen que salir
@@ -32,17 +35,18 @@ Singleton {
         root.centers = c;
     }
 
-    function open(id, screen, x) {
+    function open(id, screen, x, notch) {
         root.screen = screen ?? null;
         root.anchorX = x ?? -1;
+        root.fromNotch = notch ?? true;
         root.panel = id;
     }
 
-    function toggle(id, screen, x) {
+    function toggle(id, screen, x, notch) {
         if (root.panel === id)
             root.close();
         else
-            root.open(id, screen, x);
+            root.open(id, screen, x, notch);
     }
 
     function close() {
